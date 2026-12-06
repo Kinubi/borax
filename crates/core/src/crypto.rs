@@ -1,14 +1,15 @@
 use alloc::vec::Vec;
-use serde::{ Deserialize, Deserializer, Serializer, de::Error as DeError };
+use serde::{Deserialize, Deserializer, Serializer, de::Error as DeError};
 
-pub use p256::ecdsa::signature::{ Signer, Verifier };
-pub use p256::ecdsa::{ Signature, SigningKey, VerifyingKey };
+pub use p256::ecdsa::signature::{Signer, Verifier};
+pub use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
+pub use p256::elliptic_curve::Generate;
 
 pub const PUBLIC_KEY_SIZE: usize = 33;
 pub type PublicKeyBytes = [u8; PUBLIC_KEY_SIZE];
 
 pub fn verifying_key_to_bytes(key: &VerifyingKey) -> PublicKeyBytes {
-    let encoded = key.to_encoded_point(true);
+    let encoded = key.to_sec1_point(true);
     let mut bytes = [0u8; PUBLIC_KEY_SIZE];
     bytes.copy_from_slice(encoded.as_bytes());
     bytes
@@ -37,13 +38,15 @@ pub mod serde_verifying_key {
     use super::*;
 
     pub fn serialize<S>(key: &VerifyingKey, serializer: S) -> Result<S::Ok, S::Error>
-        where S: Serializer
+    where
+        S: Serializer,
     {
         serializer.serialize_bytes(&verifying_key_to_bytes(key))
     }
 
     pub fn deserialize<'de, D>(deserializer: D) -> Result<VerifyingKey, D::Error>
-        where D: Deserializer<'de>
+    where
+        D: Deserializer<'de>,
     {
         let bytes = Vec::<u8>::deserialize(deserializer)?;
         let len = bytes.len();

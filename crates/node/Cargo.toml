@@ -6,11 +6,13 @@ edition = "2024"
 [dependencies]
 rp-core = { path = "../core" }
 serde = { version = "1.0.228", features = ["derive"] }
-spin = "0.10.0"
+spin = "0.12.3"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
+async-channel = { version = "2.5.0", default-features = false }
+log = { version = "0.4", default-features = false }
 
 [dev-dependencies]
-rand = "0.8.5"
+rand = "0.10.4"
 
 [lib]
 path = "src/lib.rs"

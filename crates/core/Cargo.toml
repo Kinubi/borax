@@ -4,9 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "sha256", "serde"] }
-rand = "0.8.5"
-sha2 = "0.10.9"
-serde = { version = "1.0.228", features = ["derive", "alloc"] }
-serde_derive = "1.0.228"
-
+p256 = { version = "0.14.0", default-features = false, features = [
+    "ecdsa",
+    "sha256",
+    "serde",
+] }
+rand = "0.10.4"
+sha2 = "0.11.3"
+serde = { version = "1.0.229", features = ["derive", "alloc"] }
+serde_derive = "1.0.229"

@@ -1,17 +1,13 @@
 use crate::crypto::{
-    PublicKeyBytes,
-    PUBLIC_KEY_SIZE,
-    VerifyingKey,
-    verifying_key_from_bytes,
-    verifying_key_to_bytes,
+    PUBLIC_KEY_SIZE, PublicKeyBytes, VerifyingKey, verifying_key_from_bytes, verifying_key_to_bytes,
 };
-use crate::models::slashing::SlashProof;
-use crate::models::transaction::{ Transaction, TransactionData, UnstakeRequest };
-use crate::traits::{ ToBytes, FromBytes, Hashable };
 use crate::errors::SlashError;
-use alloc::vec::Vec;
-use alloc::vec;
+use crate::models::slashing::SlashProof;
+use crate::models::transaction::{Transaction, TransactionData, UnstakeRequest};
+use crate::traits::{FromBytes, Hashable, ToBytes};
 use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
 
 pub const EPOCH_LENGTH: u64 = 32; // Example: 32 slots per epoch
 pub const UNSTAKE_LOCK_EPOCHS: u64 = 2; // Example: unstaked funds unlock after 2 epochs
@@ -124,7 +120,8 @@ impl State {
             return None;
         }
 
-        let valid_stakes = self.stakes
+        let valid_stakes = self
+            .stakes
             .iter()
             .filter_map(|(key_bytes, stake)| {
                 verifying_key_from_bytes(key_bytes)
@@ -133,10 +130,7 @@ impl State {
             })
             .collect::<Vec<_>>();
 
-        let total_stake: u64 = valid_stakes
-            .iter()
-            .map(|(stake, _)| *stake)
-            .sum();
+        let total_stake: u64 = valid_stakes.iter().map(|(stake, _)| *stake).sum();
         if total_stake == 0 {
             return None;
         }
@@ -153,10 +147,8 @@ impl State {
     }
 
     pub fn compute_state_root(&self) -> [u8; 32] {
-        let mut balances_vec: Vec<(PublicKeyBytes, u64)> = self.balances
-            .clone()
-            .into_iter()
-            .collect();
+        let mut balances_vec: Vec<(PublicKeyBytes, u64)> =
+            self.balances.clone().into_iter().collect();
         balances_vec.sort_by_key(|(k, _)| *k);
         let mut hashes = balances_vec
             .into_iter()
@@ -173,7 +165,11 @@ impl State {
             let mut next_level: Vec<[u8; 32]> = Vec::new();
             for i in (0..hashes.len()).step_by(2) {
                 let left = hashes[i];
-                let right = if i + 1 < hashes.len() { hashes[i + 1] } else { left };
+                let right = if i + 1 < hashes.len() {
+                    hashes[i + 1]
+                } else {
+                    left
+                };
                 let mut combined = Vec::new();
                 combined.extend_from_slice(&left);
                 combined.extend_from_slice(&right);
@@ -183,10 +179,7 @@ impl State {
             }
             hashes = next_level;
         }
-        hashes
-            .last()
-            .cloned()
-            .unwrap_or([0u8; 32]) // Placeholder: In a real implementation, this would be a Merkle root of the state.
+        hashes.last().cloned().unwrap_or([0u8; 32]) // Placeholder: In a real implementation, this would be a Merkle root of the state.
     }
 
     pub fn apply_slash(&mut self, proof: SlashProof) -> Result<(), SlashError> {
@@ -258,7 +251,7 @@ impl FromBytes for State {
         fn read_u64_map(
             bytes: &[u8],
             i: &mut usize,
-            map: &mut BTreeMap<PublicKeyBytes, u64>
+            map: &mut BTreeMap<PublicKeyBytes, u64>,
         ) -> Result<(), &'static str> {
             let len = read_u64(bytes, i)?;
             for _ in 0..len {
@@ -281,7 +274,10 @@ impl FromBytes for State {
             for _ in 0..req_len {
                 let amount = read_u64(bytes, &mut i)?;
                 let unlock_slot = read_u64(bytes, &mut i)?;
-                requests.push(UnstakeRequest { amount, unlock_slot });
+                requests.push(UnstakeRequest {
+                    amount,
+                    unlock_slot,
+                });
             }
             state.unstaking.insert(k, requests);
         }
@@ -293,8 +289,7 @@ impl FromBytes for State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{ Signer, SigningKey, verifying_key_to_bytes };
-    use rand::rngs::OsRng;
+    use crate::crypto::{Signer, SigningKey, verifying_key_to_bytes};
     use crate::traits::Hashable;
 
     // Helper to create a signed transaction
@@ -302,7 +297,7 @@ mod tests {
         sender: &SigningKey,
         receiver: &VerifyingKey,
         amount: u64,
-        sequence: u64
+        sequence: u64,
     ) -> Transaction {
         let mut tx = Transaction {
             sender: sender.verifying_key().clone(),
@@ -322,7 +317,7 @@ mod tests {
     #[test]
     fn test_initial_state() {
         let state = State::new();
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let keypair = SigningKey::random(&mut csprng);
 
         assert_eq!(state.get_balance(keypair.verifying_key()), 0);
@@ -331,14 +326,16 @@ mod tests {
 
     #[test]
     fn test_apply_valid_transaction() {
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let sender_keypair = SigningKey::random(&mut csprng);
         let receiver_keypair = SigningKey::random(&mut csprng);
 
         let mut state = State::new();
 
         // Give sender some initial balance (Uncomment after adding `balances` field)
-        state.balances.insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 100);
+        state
+            .balances
+            .insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 100);
 
         let tx = create_tx(&sender_keypair, receiver_keypair.verifying_key(), 50, 0);
 
@@ -352,46 +349,58 @@ mod tests {
 
     #[test]
     fn test_insufficient_funds() {
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let sender_keypair = SigningKey::random(&mut csprng);
         let receiver_keypair = SigningKey::random(&mut csprng);
 
         let mut state = State::new();
 
         // Give sender ONLY 10 coins
-        state.balances.insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 10);
+        state
+            .balances
+            .insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 10);
 
         // Try to send 50
         let tx = create_tx(&sender_keypair, receiver_keypair.verifying_key(), 50, 0);
 
         // Uncomment after implementing is_valid_tx
-        assert!(!state.is_valid_tx(&tx), "Transaction should be invalid due to insufficient funds");
+        assert!(
+            !state.is_valid_tx(&tx),
+            "Transaction should be invalid due to insufficient funds"
+        );
     }
 
     #[test]
     fn test_invalid_nonce() {
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let sender_keypair = SigningKey::random(&mut csprng);
         let receiver_keypair = SigningKey::random(&mut csprng);
 
         let mut state = State::new();
-        state.balances.insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 100);
+        state
+            .balances
+            .insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 100);
 
         // Create tx with sequence 1, but expected nonce is 0
         let tx = create_tx(&sender_keypair, receiver_keypair.verifying_key(), 50, 1);
 
         // Uncomment after implementing is_valid_tx
-        assert!(!state.is_valid_tx(&tx), "Transaction should be invalid due to wrong nonce");
+        assert!(
+            !state.is_valid_tx(&tx),
+            "Transaction should be invalid due to wrong nonce"
+        );
     }
 
     #[test]
     fn test_invalid_signature() {
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let sender_keypair = SigningKey::random(&mut csprng);
         let receiver_keypair = SigningKey::random(&mut csprng);
 
         let mut state = State::new();
-        state.balances.insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 100);
+        state
+            .balances
+            .insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 100);
 
         let mut tx = create_tx(&sender_keypair, receiver_keypair.verifying_key(), 50, 0);
 
@@ -409,7 +418,7 @@ mod tests {
 
     #[test]
     fn test_validator_selection() {
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let val1 = SigningKey::random(&mut csprng);
         let val2 = SigningKey::random(&mut csprng);
         let val3 = SigningKey::random(&mut csprng);
@@ -420,9 +429,15 @@ mod tests {
         assert!(state.get_expected_validator(1).is_none());
 
         // Add stakes
-        state.stakes.insert(verifying_key_to_bytes(val1.verifying_key()), 100);
-        state.stakes.insert(verifying_key_to_bytes(val2.verifying_key()), 200);
-        state.stakes.insert(verifying_key_to_bytes(val3.verifying_key()), 300);
+        state
+            .stakes
+            .insert(verifying_key_to_bytes(val1.verifying_key()), 100);
+        state
+            .stakes
+            .insert(verifying_key_to_bytes(val2.verifying_key()), 200);
+        state
+            .stakes
+            .insert(verifying_key_to_bytes(val3.verifying_key()), 300);
 
         // Total stake is 600.
         // Because HashMap iteration order is random, we can't easily assert *which* specific
@@ -431,9 +446,9 @@ mod tests {
 
         let winner_block_1 = state.get_expected_validator(1).unwrap();
         assert!(
-            winner_block_1 == val1.verifying_key().clone() ||
-                winner_block_1 == val2.verifying_key().clone() ||
-                winner_block_1 == val3.verifying_key().clone()
+            winner_block_1 == val1.verifying_key().clone()
+                || winner_block_1 == val2.verifying_key().clone()
+                || winner_block_1 == val3.verifying_key().clone()
         );
 
         // If you implemented the sorting logic in `get_expected_validator` (as hinted in Chapter 4),
@@ -445,12 +460,14 @@ mod tests {
 
     #[test]
     fn test_validator_selection_skips_invalid_restored_keys() {
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let valid_validator = SigningKey::random(&mut csprng);
 
         let mut state = State::new();
         state.stakes.insert([0u8; PUBLIC_KEY_SIZE], 10);
-        state.stakes.insert(verifying_key_to_bytes(valid_validator.verifying_key()), 20);
+        state
+            .stakes
+            .insert(verifying_key_to_bytes(valid_validator.verifying_key()), 20);
 
         let restored_state = State::from_bytes(&state.to_bytes()).unwrap();
         let expected_validator = restored_state.get_expected_validator(1).unwrap();
@@ -463,7 +480,7 @@ mod tests {
         let mut state = State::new();
         let root1 = state.compute_state_root();
 
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let key1 = verifying_key_to_bytes(SigningKey::random(&mut csprng).verifying_key());
         let key2 = verifying_key_to_bytes(SigningKey::random(&mut csprng).verifying_key());
 
@@ -484,8 +501,7 @@ mod tests {
         let root4 = state_clone.compute_state_root();
 
         assert_eq!(
-            root3,
-            root4,
+            root3, root4,
             "State root should be deterministic regardless of insertion order"
         );
     }

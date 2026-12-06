@@ -1,14 +1,14 @@
-use crate::mempool::Mempool;
 use crate::errors::NodeError;
-use rp_core::models::block::{ Block, BlockNode };
+use crate::mempool::Mempool;
+use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
+use rp_core::blockchain::{should_replace_head, validate_and_apply_block};
+use rp_core::crypto::genesis_verifying_key;
+use rp_core::models::block::{Block, BlockNode};
 use rp_core::models::transaction::Transaction;
 use rp_core::state::State;
-use rp_core::crypto::genesis_verifying_key;
-use rp_core::blockchain::{ validate_and_apply_block, should_replace_head };
-use rp_core::traits::{ Hashable };
-use alloc::vec::Vec;
-use alloc::vec;
-use alloc::collections::BTreeMap;
+use rp_core::traits::Hashable;
 
 pub struct ImportedBlock {
     pub next_state: State,
@@ -40,7 +40,13 @@ impl Blockchain {
         };
         let mut chain = BTreeMap::new();
         let genesis_hash = genesis_block.hash();
-        chain.insert(genesis_hash, BlockNode { block: genesis_block, children: vec![] });
+        chain.insert(
+            genesis_hash,
+            BlockNode {
+                block: genesis_block,
+                children: vec![],
+            },
+        );
 
         let initial_state = State::new();
 
@@ -53,15 +59,23 @@ impl Blockchain {
     }
 
     pub fn get_latest_block(&self) -> &Block {
-        &self.chain
+        &self
+            .chain
             .get(&self.head_hash)
-            .expect("Blockchain should always have at least the genesis block").block
+            .expect("Blockchain should always have at least the genesis block")
+            .block
     }
 
     pub fn restore_head(&mut self, block: Block, state: State) {
         let block_hash = block.hash();
         self.chain.clear();
-        self.chain.insert(block_hash, BlockNode { block, children: vec![] });
+        self.chain.insert(
+            block_hash,
+            BlockNode {
+                block,
+                children: vec![],
+            },
+        );
         self.head_hash = block_hash;
         self.state = state;
         self.mempool = Mempool::new(10000);
@@ -95,16 +109,16 @@ impl Blockchain {
     pub fn add_block(
         &mut self,
         block: Block,
-        parent_state: &State
+        parent_state: &State,
     ) -> Result<ImportedBlock, NodeError> {
-        let parent_node = self.chain
+        let parent_node = self
+            .chain
             .get(&block.previous_hash)
             .ok_or(NodeError::ParentBlockNotFoundError)?;
         let parent_block = &parent_node.block;
 
-        let applied_block = validate_and_apply_block(parent_block, &parent_state, &block).map_err(
-            |error| NodeError::BlockError(error)
-        )?;
+        let applied_block = validate_and_apply_block(parent_block, &parent_state, &block)
+            .map_err(|error| NodeError::BlockError(error))?;
         let block_hash = block.hash();
 
         if let Some(parent_node_mut) = self.chain.get_mut(&block.previous_hash) {
@@ -117,12 +131,8 @@ impl Blockchain {
             children: vec![],
         });
 
-        let replace_head = should_replace_head(
-            &block_hash,
-            &block,
-            self.get_latest_block(),
-            self.head_hash
-        );
+        let replace_head =
+            should_replace_head(&block_hash, &block, self.get_latest_block(), self.head_hash);
 
         if replace_head {
             self.head_hash = block_hash;
@@ -176,22 +186,21 @@ impl Blockchain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::rngs::OsRng;
-    use rp_core::crypto::{ Signer, SigningKey, verifying_key_to_bytes };
+    use rp_core::crypto::{Generate, Signer, SigningKey, verifying_key_to_bytes};
     use rp_core::models::transaction::TransactionData;
 
     #[test]
     fn test_blockchain_add_transaction_and_block() {
-        let mut csprng = OsRng;
-        let validator_keypair = SigningKey::random(&mut csprng);
-        let sender_keypair = SigningKey::random(&mut csprng);
-        let receiver_keypair = SigningKey::random(&mut csprng);
+        let mut csprng = rand::rng();
+        let validator_keypair = SigningKey::generate_from_rng(&mut csprng);
+        let sender_keypair = SigningKey::generate_from_rng(&mut csprng);
+        let receiver_keypair = SigningKey::generate_from_rng(&mut csprng);
 
         let mut blockchain = Blockchain::new().unwrap();
-        blockchain.state.balances.insert(
-            verifying_key_to_bytes(sender_keypair.verifying_key()),
-            100
-        );
+        blockchain
+            .state
+            .balances
+            .insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 100);
 
         let mut tx = Transaction {
             sender: sender_keypair.verifying_key().clone(),
@@ -232,18 +241,27 @@ mod tests {
         assert!(res.is_ok(), "Failed to add block: {:?}", res.err());
         assert_eq!(blockchain.chain.len(), 2);
         assert_eq!(blockchain.mempool.len(), 0);
-        assert_eq!(blockchain.state.get_balance(sender_keypair.verifying_key()), 50);
+        assert_eq!(
+            blockchain.state.get_balance(sender_keypair.verifying_key()),
+            50
+        );
     }
 
     #[test]
     fn test_enforce_consensus_validator() {
-        let mut csprng = OsRng;
-        let validator1 = SigningKey::random(&mut csprng);
-        let validator2 = SigningKey::random(&mut csprng);
+        let mut csprng = rand::rng();
+        let validator1 = SigningKey::generate_from_rng(&mut csprng);
+        let validator2 = SigningKey::generate_from_rng(&mut csprng);
 
         let mut blockchain = Blockchain::new().unwrap();
-        blockchain.state.stakes.insert(verifying_key_to_bytes(validator1.verifying_key()), 100);
-        blockchain.state.stakes.insert(verifying_key_to_bytes(validator2.verifying_key()), 200);
+        blockchain
+            .state
+            .stakes
+            .insert(verifying_key_to_bytes(validator1.verifying_key()), 100);
+        blockchain
+            .state
+            .stakes
+            .insert(verifying_key_to_bytes(validator2.verifying_key()), 200);
         let parent_state = blockchain.state.clone();
         let expected_validator = blockchain.state.get_expected_validator(1).unwrap();
 
@@ -297,9 +315,9 @@ mod tests {
 
     #[test]
     fn test_higher_slot_wins_same_height_fork() {
-        let mut csprng = OsRng;
-        let validator1 = SigningKey::random(&mut csprng);
-        let validator2 = SigningKey::random(&mut csprng);
+        let mut csprng = rand::rng();
+        let validator1 = SigningKey::generate_from_rng(&mut csprng);
+        let validator2 = SigningKey::generate_from_rng(&mut csprng);
 
         let mut blockchain = Blockchain::new().unwrap();
         let parent = blockchain.get_latest_block().clone();

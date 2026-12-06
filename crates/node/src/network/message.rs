@@ -117,8 +117,7 @@ impl FromBytes for AnnounceResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::rngs::OsRng;
-    use rp_core::crypto::{ Signer, SigningKey };
+    use rp_core::crypto::{ Generate, Signer, SigningKey };
     use rp_core::models::transaction::TransactionData;
     use rp_core::traits::Hashable;
 
@@ -138,9 +137,9 @@ mod tests {
 
     #[test]
     fn test_network_message_transaction_round_trip() {
-        let mut csprng = OsRng;
-        let sender = SigningKey::random(&mut csprng);
-        let receiver = SigningKey::random(&mut csprng);
+        let mut csprng = rand::rng();
+        let sender = SigningKey::generate_from_rng(&mut csprng);
+        let receiver = SigningKey::generate_from_rng(&mut csprng);
 
         let mut transaction = Transaction {
             sender: sender.verifying_key().clone(),

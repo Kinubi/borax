@@ -1,10 +1,10 @@
+use crate::crypto::{Signature, Verifier, VerifyingKey};
 use crate::models::slashing::SlashProof;
-use crate::traits::{ Hashable, ToBytes };
 use crate::models::transaction::Transaction;
-use crate::crypto::{ Signature, Verifier, VerifyingKey };
+use crate::traits::{Hashable, ToBytes};
 use alloc::vec::Vec;
 
-use serde_derive::{ Serialize, Deserialize };
+use serde_derive::{Deserialize, Serialize};
 
 /// A block contains a list of transactions and a reference to the previous block.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,13 +73,13 @@ impl ToBytes for BlockNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{ Signer, SigningKey };
-    use rand::rngs::OsRng;
+    use crate::crypto::{Signer, SigningKey};
+
     use alloc::vec;
 
     #[test]
     fn test_block_signing_and_verification() {
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let validator_keypair = SigningKey::random(&mut csprng);
 
         let mut block = Block {

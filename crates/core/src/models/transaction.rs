@@ -1,9 +1,9 @@
-use crate::traits::{ Hashable, ToBytes };
-use crate::crypto::{ Signature, Verifier, VerifyingKey };
-use serde::{ Deserialize, Serialize };
+use crate::crypto::{Signature, Verifier, VerifyingKey};
 use crate::models::slashing::SlashProof;
+use crate::traits::{Hashable, ToBytes};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use serde::{Deserialize, Serialize};
 
 /// A transaction represents a transfer of value from one account to another.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,12 +116,11 @@ impl Ord for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{ Signer, SigningKey };
-    use rand::rngs::OsRng;
+    use crate::crypto::{Signer, SigningKey};
 
     #[test]
     fn test_transaction_signing_and_verification() {
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let sender_keypair = SigningKey::random(&mut csprng);
         let receiver_keypair = SigningKey::random(&mut csprng);
 

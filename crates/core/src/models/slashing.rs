@@ -1,9 +1,9 @@
-use crate::{ models::block::Block, traits::ToBytes };
 use crate::crypto::VerifyingKey;
-use serde::{ Deserialize, Serialize };
-use crate::traits::Hashable;
-use alloc::vec::Vec;
 use crate::errors::SlashError;
+use crate::traits::Hashable;
+use crate::{models::block::Block, traits::ToBytes};
+use alloc::vec::Vec;
+use serde::{Deserialize, Serialize};
 
 /// A cryptographic proof that a validator signed two different blocks for the same slot.
 /// This is a slashable offense (equivocation).
@@ -51,13 +51,13 @@ impl ToBytes for SlashProof {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{ Signer, SigningKey };
-    use rand::rngs::OsRng;
+    use crate::crypto::{Signer, SigningKey};
+
     use alloc::vec;
     // Add tests here to verify that valid slash proofs pass and invalid ones fail!
     #[test]
     fn test_valid_slash_proof() {
-        let mut csprng = OsRng;
+        let mut csprng = rand::rng();
         let validator_keypair = SigningKey::random(&mut csprng);
         let mut block_a = Block {
             height: 2,
