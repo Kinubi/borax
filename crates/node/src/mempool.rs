@@ -1,7 +1,7 @@
-use rp_core::models::transaction::Transaction;
-use rp_core::traits::Hashable;
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
+use rp_core::models::transaction::Transaction;
+use rp_core::traits::Hashable;
 
 /// The Mempool manages unconfirmed transactions, prioritizing them by fee.
 #[derive(Debug, Clone)]
@@ -61,7 +61,7 @@ impl Mempool {
 mod tests {
     use super::*;
     use rand::rngs::OsRng;
-    use rp_core::crypto::{ Signer, SigningKey };
+    use rp_core::crypto::{Signer, SigningKey};
     use rp_core::models::transaction::TransactionData;
 
     fn create_tx_with_fee(fee: u64, sequence: u64) -> Transaction {
@@ -116,7 +116,10 @@ mod tests {
         let tx_low = create_tx_with_fee(5, 3);
         let result = mempool.add_transaction(tx_low);
         assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), "Transaction fee too low to enter mempool");
+        assert_eq!(
+            result.unwrap_err(),
+            "Transaction fee too low to enter mempool"
+        );
         assert_eq!(mempool.len(), 2);
 
         let tx_high = create_tx_with_fee(30, 4);

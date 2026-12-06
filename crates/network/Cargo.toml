@@ -1,0 +1,13 @@
+[package]
+name = "rp-network"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = []                   # protocol, framing, limits: no_std + alloc
+iroh = ["std", "dep:iroh"]
+libp2p = ["std", "dep:libp2p"]
+bridge = ["iroh", "libp2p"]
+std = []
+
+[dependencies]

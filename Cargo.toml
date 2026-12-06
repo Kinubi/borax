@@ -5,7 +5,7 @@ members = [
     "rp-core",
     "rp-node",
     "rp-runtime",
-    "rp-client",
+    "rp-client", "examples/rp-bridge", "crates/network", "examples/wallet",
 ]
 default-members = [
     "rp-codec",
