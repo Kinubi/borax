@@ -5,9 +5,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
-rp-codec = { path = "../rp-codec" }
-rp-core = { path = "../rp-core" }
-rp-node = { path = "../rp-node" }
+rp-core = { path = "../../crates/core" }
+rp-node = { path = "../../crates/node" }
+rp-network = { path = "../../crates/network", features = ["libp2p"] }
 tokio = { version = "1.49.0", features = ["full"] }
 sled = "0.34.7"
 postcard = { version = "1", default-features = false, features = ["alloc"] }

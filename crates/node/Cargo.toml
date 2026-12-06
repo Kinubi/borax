@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-rp-core = { path = "../rp-core" }
+rp-core = { path = "../core" }
 serde = { version = "1.0.228", features = ["derive"] }
 spin = "0.10.0"
 postcard = { version = "1", default-features = false, features = ["alloc"] }

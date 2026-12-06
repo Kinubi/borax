@@ -27,9 +27,10 @@ embedded-svc = "0.29.0"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 libp2p-identity = { version = "0.2.13", default-features = false, features = ["ecdsa", "ed25519", "peerid", "rand"] }
-rp-core = { path = "../rp-core" }
-rp-node = { path = "../rp-node" }
-rp-codec = { path = "../rp-codec" }
+rp-core = { path = "../../crates/core" }
+rp-node = { path = "../../crates/node" }
+# Protocol and framing only until iroh is proven on ESP-IDF.
+rp-network = { path = "../../crates/network" }
 rand = "0.10.1"
 sha2 = "0.11.0"
 libc = "0.2"

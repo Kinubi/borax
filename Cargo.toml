@@ -1,17 +1,17 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
-    "rp-codec",
-    "rp-core",
-    "rp-node",
-    "rp-runtime",
-    "rp-client", "examples/rp-bridge", "crates/network", "examples/wallet",
+    "crates/core",
+    "crates/node",
+    "crates/network",
+    "examples/rp-runtime",
+    "examples/rp-bridge",
+    "examples/rp-wallet",
 ]
+# Built separately with its own ESP-IDF toolchain and target.
+exclude = ["examples/erp-runtime"]
 default-members = [
-    "rp-codec",
-    "rp-core",
-    "rp-node",
-    "rp-runtime",
-    "rp-client",
-
+    "crates/core",
+    "crates/node",
+    "crates/network",
 ]
