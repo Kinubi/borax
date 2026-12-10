@@ -26,6 +26,7 @@ use futures::stream::{FuturesUnordered, Stream, StreamExt};
 
 use borax_core::crypto::{Identity, PeerId};
 
+use crate::discovery::PeerAddress;
 use crate::driver::{CommandReceiver, EventSender, NetworkCommand, NetworkEvent};
 use crate::error::NetworkError;
 use crate::framing;
@@ -90,6 +91,8 @@ pub enum TransportEvent<S> {
         protocol: Protocol,
         stream: S,
     },
+    /// The transport accepts connections at this address.
+    LocalAddress(PeerAddress),
 }
 
 /// A way of reaching other nodes.
@@ -110,6 +113,11 @@ pub trait Transport: Send {
     /// Closes every connection to `remote`. A
     /// [`TransportEvent::Disconnected`] may or may not follow.
     fn disconnect(&mut self, remote: &[u8]);
+
+    /// Tries once to connect to `address`, if it is an address of this
+    /// transport. Success shows up as [`TransportEvent::Connected`] with
+    /// `dialer` set; failure is silent.
+    fn dial(&mut self, address: &PeerAddress);
 
     /// A future that completes after `duration`.
     fn sleep(&self, duration: Duration) -> BoxFuture<()>;
@@ -338,6 +346,7 @@ impl<T: Transport> Service<T> {
                     self.drop_link(&remote);
                 }
             }
+            NetworkCommand::Dial { address } => self.transport.dial(&address),
         }
     }
 
@@ -387,6 +396,10 @@ impl<T: Transport> Service<T> {
                 }
             }
             TransportEvent::Disconnected { remote } => self.drop_link(&remote),
+            TransportEvent::LocalAddress(address) => {
+                self.outbox
+                    .push_back(NetworkEvent::LocalAddress { address });
+            }
             TransportEvent::Stream {
                 remote,
                 protocol: Protocol::Hello,

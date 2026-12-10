@@ -11,6 +11,7 @@
 
 use borax_core::crypto::PeerId;
 
+use crate::discovery::PeerAddress;
 use crate::hello::PeerInfo;
 use crate::wire::{Request, Response};
 
@@ -33,6 +34,11 @@ pub enum NetworkCommand {
     },
     /// Close every connection to `peer`.
     Disconnect { peer: PeerId },
+    /// Try once to connect to `address`. A driver ignores addresses that
+    /// belong to another transport. Nothing is reported on failure; on
+    /// success a [`NetworkEvent::PeerConnected`] follows as for any other
+    /// connection.
+    Dial { address: PeerAddress },
 }
 
 /// What a transport driver reports.
@@ -63,6 +69,11 @@ pub enum NetworkEvent {
     RequestFailed {
         peer: PeerId,
         id: u64,
+    },
+    /// The driver accepts connections at `address`. Reported once per
+    /// address, so that the node can tell its peers where to find it.
+    LocalAddress {
+        address: PeerAddress,
     },
 }
 

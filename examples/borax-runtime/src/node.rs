@@ -62,6 +62,9 @@ pub struct NodeOptions {
     pub listen: Vec<Multiaddr>,
     /// libp2p addresses of peers to stay connected to.
     pub peers: Vec<Multiaddr>,
+    /// libp2p addresses to tell other nodes to reach this one at. Empty
+    /// means the addresses the listeners are bound to.
+    pub advertise: Vec<Multiaddr>,
     /// Also run the iroh transport.
     #[cfg(feature = "iroh")]
     pub iroh: Option<IrohOptions>,
@@ -78,6 +81,7 @@ impl NodeOptions {
             node: NodeConfig::default(),
             listen: Vec::new(),
             peers: Vec::new(),
+            advertise: Vec::new(),
             #[cfg(feature = "iroh")]
             iroh: None,
         }
@@ -133,6 +137,7 @@ pub async fn start(options: NodeOptions) -> Result<RunningNode> {
     )?);
     libp2p_config.listen = options.listen;
     libp2p_config.dial = options.peers;
+    libp2p_config.advertise = options.advertise;
     let mut libp2p = Libp2pNetwork::new(&options.identity, local.clone(), libp2p_config)?;
     let listen_addrs = libp2p.listen_addrs().await?;
     let (commands, driver_commands) = async_channel::bounded(CHANNEL_DEPTH);

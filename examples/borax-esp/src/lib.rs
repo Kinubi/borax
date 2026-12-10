@@ -22,14 +22,9 @@ pub mod store;
 pub mod wifi;
 
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::thread;
 
-use esp_idf_hal::peripherals::Peripherals;
-use esp_idf_hal::task::block_on;
-use esp_idf_svc::eventloop::EspSystemEventLoop;
-use esp_idf_svc::nvs::EspDefaultNvsPartition;
-use esp_idf_svc::sys::EspError;
-use futures::future::{self, Either};
 use borax_core::crypto::Identity;
 use borax_core::hex;
 use borax_network::hello::{LocalNode, PeerRole};
@@ -37,6 +32,12 @@ use borax_network::lite::{LiteConfig, LiteNetwork};
 use borax_node::config::NodeConfig;
 use borax_node::engine::NodeEngine;
 use borax_node::runner::{self, NodeChannels};
+use esp_idf_hal::peripherals::Peripherals;
+use esp_idf_hal::task::block_on;
+use esp_idf_svc::eventloop::EspSystemEventLoop;
+use esp_idf_svc::nvs::EspDefaultNvsPartition;
+use esp_idf_svc::sys::EspError;
+use futures::future::{self, Either};
 
 use crate::config::Config;
 use crate::identity::DeviceIdentity;
@@ -89,7 +90,7 @@ async fn node() -> Result<(), Error> {
     let nvs = EspDefaultNvsPartition::take().map_err(Error::Esp)?;
 
     // Both must outlive the node, so they are held until the end.
-    let _wifi = wifi::connect(
+    let station = wifi::connect(
         peripherals.modem,
         sys_loop,
         nvs.clone(),
@@ -100,7 +101,10 @@ async fn node() -> Result<(), Error> {
     let _sntp = wifi::sync_clock().await?;
 
     let identity = DeviceIdentity::load(nvs.clone())?;
-    log::info!("chain address {}", hex::encode(&identity.public_key_bytes()));
+    log::info!(
+        "chain address {}",
+        hex::encode(&identity.public_key_bytes())
+    );
 
     let node_config = NodeConfig {
         produce_blocks: config.validator,
@@ -112,13 +116,28 @@ async fn node() -> Result<(), Error> {
         ..LocalNode::new(config.genesis.block().hash(), PeerRole::Node)
     };
 
-    // The network: the lite stack, dialling the configured peers.
+    // The network: the lite stack, dialling the configured peers. If the
+    // device listens, it tells other nodes the address Wi-Fi gave it, so
+    // that nodes it has never been told about can find it.
+    let advertise = match config.listen_port {
+        Some(port) => {
+            let ip = station
+                .wifi()
+                .sta_netif()
+                .get_ip_info()
+                .map_err(Error::Esp)?
+                .ip;
+            vec![SocketAddr::new(IpAddr::V4(ip), port)]
+        }
+        None => Vec::new(),
+    };
     let lite_config = LiteConfig {
         dial: config.resolve_peers(),
+        advertise,
         ..LiteConfig::default()
     };
     if lite_config.dial.is_empty() {
-        log::warn!("no peers configured (ERP_PEERS); the node will only accept connections");
+        log::warn!("no peers configured (BORAX_PEERS); the node will only accept connections");
     }
     let mut network = LiteNetwork::new(EspPlatform, &identity, local, lite_config)
         .map_err(|error| Error::Node(format!("network: {error}")))?;

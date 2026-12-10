@@ -29,6 +29,7 @@ use futures::stream::{BoxStream, FuturesUnordered, Stream, StreamExt};
 
 use borax_core::crypto::Identity;
 
+use crate::discovery::{PeerAddress, TRANSPORT_LIBP2P};
 use crate::driver::{CommandReceiver, EventSender};
 use crate::error::NetworkError;
 use crate::hello::LocalNode;
@@ -67,6 +68,10 @@ pub struct LiteConfig {
     pub connect_timeout: Duration,
     /// Connections beyond this many are refused.
     pub max_connections: usize,
+    /// Socket addresses to tell other nodes to reach this one at. Only
+    /// useful together with [`LiteNetwork::with_incoming`]. The stack
+    /// cannot work these out itself, because it never sees the listener.
+    pub advertise: Vec<SocketAddr>,
     pub service: ServiceConfig,
 }
 
@@ -77,6 +82,7 @@ impl Default for LiteConfig {
             redial_interval: Duration::from_secs(15),
             connect_timeout: Duration::from_secs(20),
             max_connections: 8,
+            advertise: Vec::new(),
             service: ServiceConfig {
                 max_peers: 8,
                 ..ServiceConfig::default()
@@ -140,8 +146,10 @@ type Muxer<S> = yamux::Connection<noise::NoiseStream<S>>;
 
 /// The outcome of securing and multiplexing one TCP connection.
 struct Upgrade<S> {
-    /// Index into the dial targets, for connections the local side opened.
+    /// Index into the dial targets, for connections to a configured node.
     target: Option<usize>,
+    /// Whether the local side opened the connection.
+    dialer: bool,
     result: io::Result<(Vec<u8>, Muxer<S>)>,
 }
 
@@ -180,6 +188,22 @@ struct LiteTransport<P: Platform> {
 
 impl<P: Platform> LiteTransport<P> {
     fn new(platform: P, identity: LiteIdentity, config: LiteConfig) -> Self {
+        let peer_id = identity.peer_id();
+        let pending = config
+            .advertise
+            .iter()
+            .map(|socket| {
+                let family = if socket.is_ipv4() { "ip4" } else { "ip6" };
+                TransportEvent::LocalAddress(PeerAddress::new(
+                    TRANSPORT_LIBP2P,
+                    format!(
+                        "/{family}/{}/tcp/{}/p2p/{peer_id}",
+                        socket.ip(),
+                        socket.port()
+                    ),
+                ))
+            })
+            .collect();
         Self {
             platform,
             identity: Arc::new(identity),
@@ -197,15 +221,17 @@ impl<P: Platform> LiteTransport<P> {
             upgrading: FuturesUnordered::new(),
             connections: HashMap::new(),
             background: FuturesUnordered::new(),
-            pending: VecDeque::new(),
+            pending,
             waker: None,
         }
     }
 
-    fn dial(&mut self, index: usize) {
-        let address = self.targets[index].0;
+    fn dial_target(&mut self, index: usize) {
         self.targets[index].1 = TargetState::Dialing;
+        self.connect(self.targets[index].0, Some(index));
+    }
 
+    fn connect(&mut self, address: SocketAddr, target: Option<usize>) {
         let connect = self.platform.connect(address);
         let limit = self.platform.sleep(self.connect_timeout);
         let identity = self.identity.clone();
@@ -221,7 +247,8 @@ impl<P: Platform> LiteTransport<P> {
                 ))
             };
             Upgrade {
-                target: Some(index),
+                target,
+                dialer: true,
                 result: timeout(limit, upgrade).await,
             }
         }));
@@ -242,6 +269,7 @@ impl<P: Platform> LiteTransport<P> {
             };
             Upgrade {
                 target: None,
+                dialer: false,
                 result: timeout(limit, upgrade).await,
             }
         }));
@@ -255,7 +283,7 @@ impl<P: Platform> LiteTransport<P> {
                     log::debug!("connecting to {} failed: {error}", self.targets[index].0);
                     self.targets[index].1 = TargetState::Idle;
                 } else {
-                    log::debug!("an inbound connection failed: {error}");
+                    log::debug!("a connection failed: {error}");
                 }
                 return;
             }
@@ -264,7 +292,7 @@ impl<P: Platform> LiteTransport<P> {
         if let Some(index) = upgrade.target {
             self.targets[index].1 = TargetState::Connected(remote.clone());
         }
-        let dialer = upgrade.target.is_some();
+        let dialer = upgrade.dialer;
         let local = self.identity.peer_id().to_bytes();
         if remote == local {
             return;
@@ -388,7 +416,7 @@ impl<P: Platform> Transport for LiteTransport<P> {
                 self.redial = self.platform.sleep(self.redial_interval);
                 for index in 0..self.targets.len() {
                     if self.targets[index].1 == TargetState::Idle {
-                        self.dial(index);
+                        self.dial_target(index);
                     }
                 }
                 // Poll the new timer so that it wakes this task.
@@ -479,8 +507,52 @@ impl<P: Platform> Transport for LiteTransport<P> {
         }
     }
 
+    fn dial(&mut self, address: &PeerAddress) {
+        if address.transport != TRANSPORT_LIBP2P {
+            return;
+        }
+        let Some(socket) = socket_address(&address.address) else {
+            return;
+        };
+        // A configured node is dialled on the redial timer already.
+        let busy = self.upgrading.len() >= self.max_connections
+            || self.connections.len() >= self.max_connections
+            || self.targets.iter().any(|(target, _)| *target == socket);
+        if busy {
+            return;
+        }
+        self.connect(socket, None);
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+
     fn sleep(&self, duration: Duration) -> BoxFuture<()> {
         self.platform.sleep(duration)
+    }
+}
+
+/// Reads the socket address out of a multiaddr written as
+/// `/ip4/<address>/tcp/<port>` or `/ip6/<address>/tcp/<port>`, with or
+/// without a trailing `/p2p/<peer id>`. The peer id is not needed: the
+/// Noise handshake establishes who answered, and the hello who they are on
+/// the chain.
+fn socket_address(multiaddr: &str) -> Option<SocketAddr> {
+    let mut parts = multiaddr.strip_prefix('/')?.split('/');
+    let family = parts.next()?;
+    let ip: std::net::IpAddr = parts.next()?.parse().ok()?;
+    let matches_family = match family {
+        "ip4" => ip.is_ipv4(),
+        "ip6" => ip.is_ipv6(),
+        _ => false,
+    };
+    if !matches_family || parts.next()? != "tcp" {
+        return None;
+    }
+    let port = parts.next()?.parse().ok()?;
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, ..) | (Some("p2p"), Some(_), None) => Some(SocketAddr::new(ip, port)),
+        _ => None,
     }
 }
 

@@ -177,6 +177,7 @@ One request/response protocol:
 | `AnnounceTransaction(tx)` | `Ack` |
 | `Account { key }` | balance, nonce, stake |
 | `SubmitTransaction(tx)` | accepted with its id, or rejected with a reason |
+| `Peers` | signed address records of the responder and the nodes it is connected to |
 
 Messages are postcard-encoded and framed with a varint length. Each
 request uses its own stream.
@@ -210,6 +211,46 @@ open outbound ones:
 | `libp2p` | rust-libp2p: TCP, Noise, Yamux |
 | `lite` | the same protocols, implemented in about a thousand lines with no runtime dependency, for microcontrollers |
 | `iroh` | QUIC between public keys, with hole punching and relays |
+
+### Peer discovery
+
+A node needs one address to join. It finds the rest by asking.
+
+Every driver reports the addresses it can be reached at. The node signs
+them, with a sequence number, into a record under its chain key. On
+connecting, and then once per discovery interval, a node sends `Peers` to
+one of its peers and gets back that peer's record and the records of the
+nodes that peer is connected to. While it has fewer connections than it
+wants, it asks its drivers to dial some of the nodes it has learned of.
+
+An address names its transport, and a driver only dials addresses of its
+own. A record can therefore list a multiaddr and an iroh endpoint id side
+by side, and discovery crosses transports the same way blocks do: a node
+on two networks passes on records from both.
+
+Records are free to produce, so the list a node keeps is defended rather
+than trusted:
+
+- Records are signed. A relay cannot alter one, and an old record cannot
+  replace a newer one.
+- The list has a fixed size, and any one peer can have supplied at most a
+  quarter of it.
+- When the list is full, only a record received from the node it
+  describes is admitted, replacing the entry that has failed the most
+  dial attempts.
+- A node only passes on records of nodes it is connected to right now, so
+  addresses of nodes that have gone away stop circulating.
+- A node that cannot be reached is retried with doubling gaps and
+  forgotten after four attempts. A peer dropped for breaking the rules is
+  not learned again.
+
+This limits what one peer can do to another's view of the network. It
+does not stop an attacker who controls every node a newcomer first talks
+to; no discovery scheme does, which is why a node should be started with
+more than one known address when it matters.
+
+The list is kept in memory. After a restart a node begins again from its
+configured addresses.
 
 ### Bridging
 

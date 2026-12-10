@@ -23,6 +23,16 @@ pub struct NodeConfig {
     pub mempool_capacity: usize,
     /// How long to wait for a peer to answer before giving up on a request.
     pub request_timeout_ms: u64,
+    /// How often to ask a peer for the addresses of other nodes and to try
+    /// connecting to some of them. `None` turns peer discovery off: the
+    /// node then only talks to the peers its transports are configured
+    /// with, and tells nobody about the nodes it knows.
+    pub discovery_interval_ms: Option<u64>,
+    /// Discovered nodes are dialled while fewer than this many nodes are
+    /// connected.
+    pub target_peers: usize,
+    /// How many other nodes' addresses to remember.
+    pub max_known_peers: usize,
 }
 
 impl Default for NodeConfig {
@@ -35,6 +45,9 @@ impl Default for NodeConfig {
             snapshot_interval: None,
             mempool_capacity: 4096,
             request_timeout_ms: 15_000,
+            discovery_interval_ms: Some(30_000),
+            target_peers: 8,
+            max_known_peers: 256,
         }
     }
 }
@@ -47,6 +60,8 @@ impl NodeConfig {
             max_blocks_per_response: 8,
             block_retention: Some(256),
             mempool_capacity: 128,
+            target_peers: 4,
+            max_known_peers: 32,
             ..Self::default()
         }
     }

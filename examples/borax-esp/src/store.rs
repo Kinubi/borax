@@ -6,10 +6,10 @@
 //! so each one is stored under a short digest of itself, and the full key
 //! is kept in front of the value to detect the rare collision.
 
-use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 use borax_core::crypto::sha256;
 use borax_core::hex;
 use borax_node::store::{Column, KeyValueStore, StoreError};
+use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 
 const NAMESPACE: &str = "borax_chain";
 /// Hex characters of digest in each NVS key; with the column letter that

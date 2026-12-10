@@ -9,6 +9,7 @@
 //!   identity.
 //! - [`framing`]: how messages are laid out on a byte stream.
 //! - [`driver`]: the command/event contract every transport implements.
+//! - [`discovery`]: signed address records, by which nodes find each other.
 //!
 //! The second needs `std` and is enabled by cargo features:
 //!
@@ -40,6 +41,7 @@
 
 extern crate alloc;
 
+pub mod discovery;
 pub mod driver;
 pub mod framing;
 pub mod hello;
@@ -63,6 +65,7 @@ pub mod libp2p;
 #[cfg(feature = "libp2p-lite")]
 pub mod lite;
 
+pub use discovery::{PeerAddress, PeerRecord};
 pub use driver::{NetworkCommand, NetworkEvent};
 pub use hello::{LocalNode, PeerInfo, PeerRole};
 pub use wire::{Request, Response};

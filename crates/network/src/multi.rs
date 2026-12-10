@@ -85,99 +85,112 @@ impl MultiNetwork {
         let mut next_id: u64 = 1;
 
         while let Some(input) = inputs.next().await {
-            let forward =
-                match input {
-                    Input::CommandsClosed => return Ok(()),
-                    Input::Command(command) => {
-                        let (peer, failed_id) = match &command {
-                            NetworkCommand::Request { peer, id, .. } => (*peer, Some(*id)),
-                            NetworkCommand::Respond { peer, .. }
-                            | NetworkCommand::Disconnect { peer } => (*peer, None),
-                        };
-                        let routed = match command {
-                            NetworkCommand::Respond { peer, id, response } => inbound
-                                .remove(&id)
-                                .filter(|(_, owner, _)| *owner == peer)
-                                .map(|(driver, _, id)| {
-                                    (driver, NetworkCommand::Respond { peer, id, response })
-                                }),
-                            other => peers.get(&peer).map(|driver| (*driver, other)),
-                        };
-                        match routed {
-                            Some((driver, command)) => {
-                                let _ = senders[driver].send(command).await;
-                                None
-                            }
-                            None => failed_id.map(|id| NetworkEvent::RequestFailed { peer, id }),
-                        }
+            let forward = match input {
+                Input::CommandsClosed => return Ok(()),
+                Input::Command(NetworkCommand::Dial { address }) => {
+                    // Only the driver for the address's transport acts
+                    // on it.
+                    for sender in &senders {
+                        let _ = sender
+                            .send(NetworkCommand::Dial {
+                                address: address.clone(),
+                            })
+                            .await;
                     }
-                    Input::Event(driver, event) => match event {
-                        NetworkEvent::PeerConnected { info } => match peers.get(&info.peer) {
-                            Some(existing) if *existing != driver => {
-                                let peer = info.peer;
-                                let _ = senders[driver]
-                                    .send(NetworkCommand::Disconnect { peer })
-                                    .await;
-                                None
-                            }
-                            _ => {
-                                peers.insert(info.peer, driver);
-                                Some(NetworkEvent::PeerConnected { info })
-                            }
-                        },
-                        NetworkEvent::PeerDisconnected { peer } => {
-                            if peers.get(&peer) == Some(&driver) {
-                                peers.remove(&peer);
-                                inbound.retain(|_, (_, owner, _)| *owner != peer);
-                                Some(NetworkEvent::PeerDisconnected { peer })
-                            } else {
-                                None
-                            }
+                    None
+                }
+                Input::Command(command) => {
+                    let (peer, failed_id) = match &command {
+                        NetworkCommand::Request { peer, id, .. } => (*peer, Some(*id)),
+                        NetworkCommand::Respond { peer, .. }
+                        | NetworkCommand::Disconnect { peer } => (*peer, None),
+                        NetworkCommand::Dial { .. } => unreachable!("handled above"),
+                    };
+                    let routed = match command {
+                        NetworkCommand::Respond { peer, id, response } => inbound
+                            .remove(&id)
+                            .filter(|(_, owner, _)| *owner == peer)
+                            .map(|(driver, _, id)| {
+                                (driver, NetworkCommand::Respond { peer, id, response })
+                            }),
+                        other => peers.get(&peer).map(|driver| (*driver, other)),
+                    };
+                    match routed {
+                        Some((driver, command)) => {
+                            let _ = senders[driver].send(command).await;
+                            None
                         }
-                        NetworkEvent::Request { peer, id, request } => {
-                            if peers.get(&peer) == Some(&driver) {
-                                let local_id = next_id;
-                                next_id += 1;
-                                inbound.insert(local_id, (driver, peer, id));
-                                Some(NetworkEvent::Request {
-                                    peer,
-                                    id: local_id,
-                                    request,
-                                })
-                            } else {
-                                None
-                            }
+                        None => failed_id.map(|id| NetworkEvent::RequestFailed { peer, id }),
+                    }
+                }
+                Input::Event(driver, event) => match event {
+                    NetworkEvent::PeerConnected { info } => match peers.get(&info.peer) {
+                        Some(existing) if *existing != driver => {
+                            let peer = info.peer;
+                            let _ = senders[driver]
+                                .send(NetworkCommand::Disconnect { peer })
+                                .await;
+                            None
                         }
-                        // Outbound request ids are the node's own and need no
-                        // translation.
-                        event @ (NetworkEvent::Response { .. }
-                        | NetworkEvent::RequestFailed { .. }) => Some(event),
+                        _ => {
+                            peers.insert(info.peer, driver);
+                            Some(NetworkEvent::PeerConnected { info })
+                        }
                     },
-                    Input::DriverStopped(driver) => {
-                        log::warn!("network driver {driver} stopped");
-                        running -= 1;
-                        let gone: Vec<PeerId> = peers
-                            .iter()
-                            .filter(|(_, owner)| **owner == driver)
-                            .map(|(peer, _)| *peer)
-                            .collect();
-                        for peer in gone {
+                    NetworkEvent::PeerDisconnected { peer } => {
+                        if peers.get(&peer) == Some(&driver) {
                             peers.remove(&peer);
                             inbound.retain(|_, (_, owner, _)| *owner != peer);
-                            if events
-                                .send(NetworkEvent::PeerDisconnected { peer })
-                                .await
-                                .is_err()
-                            {
-                                return Ok(());
-                            }
+                            Some(NetworkEvent::PeerDisconnected { peer })
+                        } else {
+                            None
                         }
-                        if running == 0 {
-                            return Err(NetworkError::Closed);
-                        }
-                        None
                     }
-                };
+                    NetworkEvent::Request { peer, id, request } => {
+                        if peers.get(&peer) == Some(&driver) {
+                            let local_id = next_id;
+                            next_id += 1;
+                            inbound.insert(local_id, (driver, peer, id));
+                            Some(NetworkEvent::Request {
+                                peer,
+                                id: local_id,
+                                request,
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    // Outbound request ids are the node's own and need no
+                    // translation.
+                    event @ (NetworkEvent::Response { .. }
+                    | NetworkEvent::RequestFailed { .. }
+                    | NetworkEvent::LocalAddress { .. }) => Some(event),
+                },
+                Input::DriverStopped(driver) => {
+                    log::warn!("network driver {driver} stopped");
+                    running -= 1;
+                    let gone: Vec<PeerId> = peers
+                        .iter()
+                        .filter(|(_, owner)| **owner == driver)
+                        .map(|(peer, _)| *peer)
+                        .collect();
+                    for peer in gone {
+                        peers.remove(&peer);
+                        inbound.retain(|_, (_, owner, _)| *owner != peer);
+                        if events
+                            .send(NetworkEvent::PeerDisconnected { peer })
+                            .await
+                            .is_err()
+                        {
+                            return Ok(());
+                        }
+                    }
+                    if running == 0 {
+                        return Err(NetworkError::Closed);
+                    }
+                    None
+                }
+            };
 
             if let Some(event) = forward
                 && events.send(event).await.is_err()

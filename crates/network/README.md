@@ -38,9 +38,37 @@ to connect to other machines and open streams, wrapped in a
 requests and enforces frame limits and timeouts. Adding a transport means
 implementing `Transport`; everything else is shared.
 
-Peers are found by dialling configured addresses. There is no peer
-discovery and no gossip mesh: a block or transaction is announced with a
-plain request to each connected peer.
+There is no gossip mesh: a block or transaction is announced with a plain
+request to each connected peer.
+
+### Finding peers
+
+A driver stays connected to the addresses it is configured with. Beyond
+that, nodes tell each other where they can be reached.
+
+Each driver reports the addresses it accepts connections on
+(`NetworkEvent::LocalAddress`). A node signs them into a `PeerRecord` with
+its chain key and hands the record, along with those of the nodes it is
+connected to, to anyone who sends `Request::Peers`. Whoever receives a
+record can ask its drivers to connect (`NetworkCommand::Dial`).
+
+An address is a pair of a transport name and text in that transport's own
+format: a multiaddr for `libp2p` and `lite`, an endpoint id for `iroh`. A
+driver dials the addresses of its own transport and ignores the others, so
+one record can describe a node that is reachable in several ways, and a
+transport added later needs no change to the protocol.
+
+This is deliberately not a DHT. It is a few hundred lines that behave the
+same on every transport, including ones that have no notion of Kademlia,
+and it is enough for the network sizes this project is aimed at. The crate
+only carries the records; deciding whom to remember and whom to dial is
+the node's business (see `borax-node`).
+
+Listening on `0.0.0.0` advertises every local interface address, which is
+what you want on a LAN. A node behind a forwarded port should set
+`Libp2pConfig::advertise` to its public address. The `lite` driver never
+sees its listener, so it advertises only what `LiteConfig::advertise`
+says.
 
 ### Starting a driver
 

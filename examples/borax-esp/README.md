@@ -36,10 +36,10 @@ Settings are compiled in:
 | variable | meaning |
 |---|---|
 | `WIFI_SSID`, `WIFI_PASS` | the network to join (WPA2) |
-| `ERP_PEERS` | nodes to connect to, as comma-separated `host:port` |
-| `ERP_GENESIS` | path to the chain's genesis file. Without it the firmware joins the built-in development chain |
-| `ERP_VALIDATOR` | `1` to propose blocks when this device is selected |
-| `ERP_LISTEN` | a TCP port to accept connections on |
+| `BORAX_PEERS` | nodes to connect to, as comma-separated `host:port` |
+| `BORAX_GENESIS` | path to the chain's genesis file. Without it the firmware joins the built-in development chain |
+| `BORAX_VALIDATOR` | `1` to propose blocks when this device is selected |
+| `BORAX_LISTEN` | a TCP port to accept connections on. The device then also tells other nodes the address Wi-Fi gave it, so nodes it was not configured with can connect |
 
 A complete session with a development chain looks like this. On a computer
 on the same network, start a node that listens on all interfaces:
@@ -51,7 +51,7 @@ cargo run -p borax-runtime -- run --dev --validator
 Then, from this directory, build, flash and watch the device:
 
 ```sh
-WIFI_SSID=mynetwork WIFI_PASS=secret ERP_PEERS=192.168.0.10:4001 cargo run
+WIFI_SSID=mynetwork WIFI_PASS=secret BORAX_PEERS=192.168.0.10:4001 cargo run
 ```
 
 The device joins the network, sets its clock, connects to the node, syncs

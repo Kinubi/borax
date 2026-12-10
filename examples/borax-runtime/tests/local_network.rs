@@ -147,3 +147,48 @@ async fn followers_sync_and_a_transaction_is_included() {
     roaming.shutdown().await.unwrap();
     validator.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn followers_find_each_other_through_the_validator() {
+    let validator_key = generate_identity();
+    let genesis = fast_chain(&validator_key);
+
+    let validator_dir = tempfile::tempdir().unwrap();
+    let mut validator_options = options(&validator_dir, &genesis, validator_key);
+    validator_options.node.produce_blocks = true;
+    let validator = node::start(validator_options).await.unwrap();
+
+    // Both followers are told about the validator and nobody else.
+    let first_key = generate_identity();
+    let first_peer = first_key.peer_id();
+    let first_dir = tempfile::tempdir().unwrap();
+    let mut first_options = options(&first_dir, &genesis, first_key);
+    first_options.peers = validator.listen_addrs.clone();
+    first_options.node.discovery_interval_ms = Some(500);
+    let first = node::start(first_options).await.unwrap();
+
+    let second_key = generate_identity();
+    let second_peer = second_key.peer_id();
+    let second_dir = tempfile::tempdir().unwrap();
+    let mut second_options = options(&second_dir, &genesis, second_key);
+    second_options.peers = validator.listen_addrs.clone();
+    second_options.node.discovery_interval_ms = Some(500);
+    let second = node::start(second_options).await.unwrap();
+
+    wait_for(
+        &first,
+        "the first follower to meet the second",
+        |n| matches!(n, Notification::PeerConnected { peer, .. } if *peer == second_peer),
+    )
+    .await;
+    wait_for(
+        &second,
+        "the second follower to meet the first",
+        |n| matches!(n, Notification::PeerConnected { peer, .. } if *peer == first_peer),
+    )
+    .await;
+
+    second.shutdown().await.unwrap();
+    first.shutdown().await.unwrap();
+    validator.shutdown().await.unwrap();
+}

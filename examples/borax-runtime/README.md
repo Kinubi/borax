@@ -56,12 +56,32 @@ transaction; see the wallet example.
 borax-runtime init     [--data-dir DIR] [--genesis FILE] [--chain-id N] [--balance N] [--stake N]
 borax-runtime run      [--data-dir DIR] (--genesis FILE | --dev) [--validator]
                     [--listen ADDR]... [--peer ADDR]...
+                    [--advertise ADDR]... [--no-discovery]
                     [--iroh] [--iroh-peer ID[@IP:PORT]]... [--iroh-direct]
                     [--block-retention N]
 borax-runtime address  [--data-dir DIR]
 ```
 
 Set `RUST_LOG=debug` for more detail.
+
+## Finding peers
+
+`--peer` names the nodes to stay connected to; one is enough to join. The
+node asks its peers which other nodes they are connected to and connects
+to some of those as well, so a network holds together when the node
+everyone started from goes away.
+
+For that to work a node has to tell others where to reach it. By default
+it gives the addresses it listens on, which is right on a LAN. Behind a
+router with a forwarded port, pass the outside address:
+
+```sh
+borax-runtime run --genesis genesis.json --peer <address> \
+    --advertise /ip4/203.0.113.7/tcp/4001
+```
+
+`--no-discovery` restricts the node to the peers named on the command
+line.
 
 ## Two networks at once
 

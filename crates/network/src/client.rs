@@ -150,7 +150,9 @@ impl Client {
                     .map_err(|_| NetworkError::Closed)?;
             }
             // Answers to requests this client has already given up on.
-            NetworkEvent::Response { .. } | NetworkEvent::RequestFailed { .. } => {}
+            NetworkEvent::Response { .. }
+            | NetworkEvent::RequestFailed { .. }
+            | NetworkEvent::LocalAddress { .. } => {}
         }
         Ok(())
     }

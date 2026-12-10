@@ -62,6 +62,7 @@ extern crate alloc;
 
 pub mod chain;
 pub mod config;
+mod discovery;
 pub mod engine;
 pub mod mempool;
 pub mod runner;

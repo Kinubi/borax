@@ -11,6 +11,7 @@
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+use core::ops::Bound;
 
 use borax_core::chain::build_block;
 use borax_core::crypto::{
@@ -21,6 +22,7 @@ use borax_core::genesis::{ChainParams, Genesis};
 use borax_core::models::block::{Block, SignedHeader};
 use borax_core::models::slashing::SlashProof;
 use borax_core::models::transaction::{Transaction, TransactionData};
+use borax_network::discovery::MAX_RECORDS_PER_RESPONSE;
 use borax_network::driver::{NetworkCommand, NetworkEvent};
 use borax_network::hello::{LocalNode, PeerInfo, PeerRole};
 use borax_network::wire::{
@@ -29,6 +31,7 @@ use borax_network::wire::{
 
 use crate::chain::{Chain, ChainConfig, ChainError, ImportError};
 use crate::config::NodeConfig;
+use crate::discovery::AddressBook;
 use crate::mempool::Mempool;
 use crate::store::KeyValueStore;
 
@@ -122,6 +125,7 @@ struct Peer {
 enum RequestKind {
     Status,
     Blocks,
+    Peers,
 }
 
 struct PendingRequest {
@@ -157,6 +161,12 @@ pub struct NodeEngine {
     last_proposed_slot: Option<u64>,
     /// Slot and parent for which production was last attempted.
     last_attempt: Option<(u64, Hash)>,
+    /// Other nodes and where to reach them.
+    book: AddressBook,
+    /// When to next ask a peer for addresses.
+    next_discovery_ms: u64,
+    /// The peer asked last, so that each gets a turn.
+    last_asked: Option<PeerId>,
     actions: Vec<NodeAction>,
 }
 
@@ -186,6 +196,9 @@ impl NodeEngine {
 
         Ok(Self {
             mempool: Mempool::new(config.mempool_capacity),
+            book: AddressBook::new(identity.peer_id(), config.max_known_peers),
+            next_discovery_ms: 0,
+            last_asked: None,
             config,
             chain,
             identity,
@@ -271,6 +284,12 @@ impl NodeEngine {
     /// next be delivered, if nothing else happens first.
     pub fn next_wake_ms(&self, now_ms: u64) -> Option<u64> {
         let mut wake = self.requests.values().map(|r| r.deadline_ms).min();
+        // With nobody to ask and nobody to dial there is nothing to wake for.
+        let discovering = !self.peers.is_empty() || self.book.len() > 0;
+        if self.config.discovery_interval_ms.is_some() && discovering {
+            let next = self.next_discovery_ms;
+            wake = Some(wake.map_or(next, |w| w.min(next)));
+        }
 
         if self.config.produce_blocks {
             let params = self.chain.params();
@@ -295,6 +314,7 @@ impl NodeEngine {
 
         self.expire_requests(now_ms);
         self.continue_sync(now_ms);
+        self.discover(now_ms);
         self.maybe_produce(now_ms);
         core::mem::take(&mut self.actions)
     }
@@ -314,10 +334,20 @@ impl NodeEngine {
                 );
                 self.notify(Notification::PeerConnected { peer, role });
                 if role == PeerRole::Node {
+                    self.book.on_connected(&peer);
                     self.send_request(now_ms, peer, RequestKind::Status, Request::Status);
+                    if self.config.discovery_interval_ms.is_some() {
+                        self.send_request(now_ms, peer, RequestKind::Peers, Request::Peers);
+                    }
                 }
             }
-            NetworkEvent::PeerDisconnected { peer } => self.forget_peer(peer),
+            NetworkEvent::LocalAddress { address } => self.book.add_local_address(address),
+            NetworkEvent::PeerDisconnected { peer } => {
+                let retry = self.config.discovery_interval_ms.unwrap_or(0);
+                self.book
+                    .on_disconnected(&peer, now_ms.saturating_add(retry));
+                self.forget_peer(peer);
+            }
             NetworkEvent::Request { peer, id, request } => {
                 if self.peers.contains_key(&peer) {
                     self.on_request(now_ms, peer, id, request);
@@ -368,6 +398,7 @@ impl NodeEngine {
                     Err(reason) => Response::TransactionRejected(reason),
                 }
             }
+            Request::Peers => self.serve_peers(now_ms, &peer),
         };
         self.respond(peer, id, response);
     }
@@ -414,6 +445,18 @@ impl NodeEngine {
             }
             (RequestKind::Blocks, Response::Blocks(response)) => {
                 self.on_blocks(now_ms, peer, response);
+            }
+            (RequestKind::Peers, Response::Peers(records)) => {
+                let peers = &self.peers;
+                let mut learned = false;
+                for record in records.into_iter().take(MAX_RECORDS_PER_RESPONSE) {
+                    learned |= self
+                        .book
+                        .insert(peer, record, |known| peers.contains_key(known));
+                }
+                if learned {
+                    self.dial_known(now_ms);
+                }
             }
             _ => {}
         }
@@ -723,6 +766,87 @@ impl NodeEngine {
         }
     }
 
+    /// Once per discovery interval, asks one peer for the nodes it knows
+    /// and tries to connect to some of the nodes already known.
+    fn discover(&mut self, now_ms: u64) {
+        let Some(interval) = self.config.discovery_interval_ms else {
+            return;
+        };
+        if now_ms < self.next_discovery_ms {
+            return;
+        }
+        self.next_discovery_ms = now_ms.saturating_add(interval);
+
+        let is_node = |(_, peer): &(&PeerId, &Peer)| peer.info.role == PeerRole::Node;
+        let after = self.last_asked.unwrap_or([0xff; 32]);
+        let next = self
+            .peers
+            .range((Bound::Excluded(after), Bound::Unbounded))
+            .find(is_node)
+            .or_else(|| self.peers.iter().find(is_node))
+            .map(|(peer, _)| *peer);
+        if let Some(peer) = next {
+            self.last_asked = Some(peer);
+            let waiting = self
+                .requests
+                .values()
+                .any(|pending| pending.peer == peer && pending.kind == RequestKind::Peers);
+            if !waiting {
+                self.send_request(now_ms, peer, RequestKind::Peers, Request::Peers);
+            }
+        }
+        self.dial_known(now_ms);
+    }
+
+    /// Dials known nodes if fewer than the target number are connected.
+    fn dial_known(&mut self, now_ms: u64) {
+        let Some(interval) = self.config.discovery_interval_ms else {
+            return;
+        };
+        let connected = self
+            .peers
+            .values()
+            .filter(|peer| peer.info.role == PeerRole::Node)
+            .count();
+        let wanted = self.config.target_peers.saturating_sub(connected);
+        if wanted == 0 {
+            return;
+        }
+        let peers = &self.peers;
+        let addresses = self
+            .book
+            .dial_candidates(now_ms, interval, wanted, |peer| peers.contains_key(peer));
+        for address in addresses {
+            self.actions
+                .push(NodeAction::Network(NetworkCommand::Dial { address }));
+        }
+    }
+
+    /// Answers `Request::Peers`.
+    fn serve_peers(&mut self, now_ms: u64, requester: &PeerId) -> Response {
+        if self.config.discovery_interval_ms.is_none() {
+            return Response::Peers(Vec::new());
+        }
+        // Half the requester's frame limit leaves ample room for encoding.
+        let max_bytes = self
+            .peers
+            .get(requester)
+            .map_or(0, |peer| peer.info.max_frame_len as usize / 2);
+        let peers = &self.peers;
+        Response::Peers(self.book.records_for(
+            now_ms,
+            self.identity.as_ref(),
+            requester,
+            max_bytes,
+            |peer| peers.contains_key(peer),
+        ))
+    }
+
+    /// How many other nodes' addresses the node knows.
+    pub fn known_peer_count(&self) -> usize {
+        self.book.len()
+    }
+
     fn expire_requests(&mut self, now_ms: u64) {
         self.requests
             .retain(|_, pending| pending.deadline_ms > now_ms);
@@ -782,6 +906,7 @@ impl NodeEngine {
     }
 
     fn drop_peer(&mut self, peer: PeerId, reason: DropReason) {
+        self.book.block(peer);
         self.notify(Notification::PeerDropped { peer, reason });
         self.actions
             .push(NodeAction::Network(NetworkCommand::Disconnect { peer }));

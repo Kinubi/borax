@@ -106,10 +106,20 @@ submits a slash transaction containing both.
 
 **Misbehaving peers.** A peer that sends an invalid block is disconnected.
 
+**Peer discovery.** The engine collects the addresses its transports
+report, signs them into a record, and answers `Peers` requests with that
+record and those of its connected peers. It asks one peer for records on
+connecting and once per `discovery_interval_ms` after that, keeps up to
+`max_known_peers` of them, and dials known nodes while fewer than
+`target_peers` are connected. Unreachable nodes are retried with growing
+gaps and then forgotten. Setting `discovery_interval_ms` to `None` turns
+all of this off.
+
 ## Configuration
 
 `NodeConfig` holds per-node settings: frame and page sizes, block retention,
-snapshot interval, pool capacity and the request timeout. None of them
+snapshot interval, pool capacity, the request timeout and peer discovery.
+None of them
 affect consensus. `NodeConfig::embedded()` is a starting point for
 constrained devices.
 

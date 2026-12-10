@@ -65,7 +65,8 @@ header commits to its transactions and to the full state after it.
 Peers speak one request/response protocol over whichever transport
 connects them. A node on two transports relays between them, which is how
 an embedded device on a LAN and a laptop behind a NAT end up on the same
-chain.
+chain. A node needs the address of one other node to join; it learns the
+rest from its peers, which exchange signed address records.
 
 [docs/architecture.md](docs/architecture.md) describes all of this in
 detail, including what the design does not attempt.

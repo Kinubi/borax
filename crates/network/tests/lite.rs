@@ -43,6 +43,7 @@ fn dialing(address: SocketAddr) -> LiteConfig {
 #[cfg(feature = "libp2p")]
 mod with_libp2p {
     use super::*;
+    use borax_network::driver::NetworkCommand;
     use borax_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork, Multiaddr};
 
     fn socket_addr(address: &Multiaddr) -> SocketAddr {
@@ -108,6 +109,45 @@ mod with_libp2p {
         tokio::spawn(network.run(commands, events));
 
         exercise(&lite_node, &full_node).await;
+    }
+
+    #[tokio::test]
+    async fn each_stack_dials_what_the_other_advertises() {
+        let (full, small) = (identity(1), identity(2));
+
+        // A libp2p node advertises its listener; the lite node dials it.
+        let mut config = Libp2pConfig::new(Keypair::generate_ed25519());
+        config.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
+        let network = Libp2pNetwork::new(&full, local_node(), config).unwrap();
+        let (full_node, commands, events) = node(&full);
+        tokio::spawn(network.run(commands, events));
+        let full_address = full_node.local_address().await;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = LiteConfig {
+            advertise: vec![listener.local_addr().unwrap()],
+            ..LiteConfig::default()
+        };
+        let lite = LiteNetwork::new(TokioPlatform, &small, local_node(), config)
+            .unwrap()
+            .with_incoming(accepting(listener));
+        let (lite_node, commands, events) = node(&small);
+        tokio::spawn(lite.run(commands, events));
+        let lite_address = lite_node.local_address().await;
+
+        lite_node.dial(full_address, &full_node).await;
+        exercise_again(&lite_node, &full_node).await;
+
+        // And the other way round, after the first connection is closed.
+        full_node
+            .send(NetworkCommand::Disconnect {
+                peer: lite_node.peer,
+            })
+            .await;
+        assert_eq!(lite_node.disconnected().await, full_node.peer);
+        assert_eq!(full_node.disconnected().await, lite_node.peer);
+        full_node.dial(lite_address, &lite_node).await;
+        exercise_again(&full_node, &lite_node).await;
     }
 
     /// Requests still work on a connection made by redialling.

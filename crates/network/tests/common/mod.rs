@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use borax_core::crypto::{Identity, PeerId, SoftwareIdentity};
+use borax_network::discovery::PeerAddress;
 use borax_network::driver::{
     CommandSender, EventReceiver, EventSender, NetworkCommand, NetworkEvent,
 };
@@ -47,11 +48,38 @@ pub fn node(
 }
 
 impl Node {
-    pub async fn event(&self) -> NetworkEvent {
+    async fn next(&self) -> NetworkEvent {
         tokio::time::timeout(WAIT, self.events.recv())
             .await
             .expect("timed out waiting for a network event")
             .expect("driver stopped")
+    }
+
+    /// The next event other than the driver reporting its own addresses.
+    pub async fn event(&self) -> NetworkEvent {
+        loop {
+            match self.next().await {
+                NetworkEvent::LocalAddress { .. } => {}
+                event => return event,
+            }
+        }
+    }
+
+    /// The next event, which must be the driver reporting an address it
+    /// can be reached at. Drivers report these before anything else.
+    pub async fn local_address(&self) -> PeerAddress {
+        match self.next().await {
+            NetworkEvent::LocalAddress { address } => address,
+            other => panic!("expected a local address, got {other:?}"),
+        }
+    }
+
+    /// Tells the driver to dial `address` and waits for both sides to see
+    /// the connection.
+    pub async fn dial(&self, address: PeerAddress, other: &Node) {
+        self.send(NetworkCommand::Dial { address }).await;
+        assert_eq!(self.connected().await.peer, other.peer);
+        assert_eq!(other.connected().await.peer, self.peer);
     }
 
     pub async fn connected(&self) -> PeerInfo {

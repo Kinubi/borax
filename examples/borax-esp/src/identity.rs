@@ -6,13 +6,13 @@
 //! which is fine for development and not secure against someone with
 //! physical access to the flash.
 
-use esp_idf_hal::sys;
-use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs};
-use rand::Rng;
 use borax_core::crypto::{
     Identity, Signature, Signer, SigningKey, VerifyingKey, sha256, signing_key_from_bytes,
 };
 use borax_core::errors::CryptoError;
+use esp_idf_hal::sys;
+use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs};
+use rand::Rng;
 
 use crate::Error;
 
@@ -106,7 +106,9 @@ fn load_or_create_software_key(partition: EspDefaultNvsPartition) -> Result<Sign
     let nvs = EspNvs::new(partition, NAMESPACE, true).map_err(Error::Esp)?;
 
     let mut stored = [0u8; 32];
-    if let Some(bytes) = nvs.get_blob(SOFTWARE_KEY, &mut stored).map_err(Error::Esp)?
+    if let Some(bytes) = nvs
+        .get_blob(SOFTWARE_KEY, &mut stored)
+        .map_err(Error::Esp)?
         && let Ok(bytes) = <[u8; 32]>::try_from(&*bytes)
         && let Ok(key) = signing_key_from_bytes(&bytes)
     {
@@ -219,7 +221,10 @@ fn efuse_verifying_key(efuse_block: sys::esp_efuse_block_t) -> Result<VerifyingK
     VerifyingKey::from_sec1_bytes(&public_key[..len]).map_err(|_| "eFuse public key is not P-256")
 }
 
-fn efuse_sign(message: &[u8], efuse_block: sys::esp_efuse_block_t) -> Result<Signature, &'static str> {
+fn efuse_sign(
+    message: &[u8],
+    efuse_block: sys::esp_efuse_block_t,
+) -> Result<Signature, &'static str> {
     let key = PsaKey::open(efuse_block)?;
     let digest = sha256(message);
     let mut signature = [0u8; 64];

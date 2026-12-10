@@ -5,10 +5,10 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use embassy_time::Timer;
 use borax_network::lite;
 use borax_network::service::BoxFuture;
 use borax_node::runner;
+use embassy_time::Timer;
 
 use crate::socket::TcpStream;
 

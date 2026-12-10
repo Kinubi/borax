@@ -7,10 +7,10 @@
 //! |-----------------|------------------------------------------------------|
 //! | `WIFI_SSID`     | network to join (required)                           |
 //! | `WIFI_PASS`     | its password (required)                              |
-//! | `ERP_PEERS`     | nodes to dial: comma-separated `host:port` (required to be of any use) |
-//! | `ERP_GENESIS`   | path to the chain's genesis file; the development chain if unset |
-//! | `ERP_VALIDATOR` | set to `1` to propose blocks                         |
-//! | `ERP_LISTEN`    | TCP port to accept connections on; none if unset     |
+//! | `BORAX_PEERS`     | nodes to dial: comma-separated `host:port` (required to be of any use) |
+//! | `BORAX_GENESIS`   | path to the chain's genesis file; the development chain if unset |
+//! | `BORAX_VALIDATOR` | set to `1` to propose blocks                         |
+//! | `BORAX_LISTEN`    | TCP port to accept connections on; none if unset     |
 
 use std::net::{SocketAddr, ToSocketAddrs};
 
@@ -24,7 +24,7 @@ const GENESIS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/genesis.json"
 pub struct Config {
     pub wifi_ssid: &'static str,
     pub wifi_password: &'static str,
-    /// As written in `ERP_PEERS`; resolved once the network is up.
+    /// As written in `BORAX_PEERS`; resolved once the network is up.
     pub peers: Vec<&'static str>,
     pub genesis: Genesis,
     pub validator: bool,
@@ -34,7 +34,7 @@ pub struct Config {
 impl Config {
     pub fn from_build_env() -> Result<Self, Error> {
         let genesis = if GENESIS_JSON.trim().is_empty() {
-            log::warn!("no ERP_GENESIS at build time; using the development chain");
+            log::warn!("no BORAX_GENESIS at build time; using the development chain");
             Genesis::development()
         } else {
             let genesis: Genesis = serde_json::from_str(GENESIS_JSON)
@@ -45,10 +45,10 @@ impl Config {
             genesis
         };
 
-        let listen_port = match option_env!("ERP_LISTEN") {
+        let listen_port = match option_env!("BORAX_LISTEN") {
             Some(port) => Some(
                 port.parse()
-                    .map_err(|_| Error::Config("ERP_LISTEN is not a port number"))?,
+                    .map_err(|_| Error::Config("BORAX_LISTEN is not a port number"))?,
             ),
             None => None,
         };
@@ -57,14 +57,14 @@ impl Config {
             wifi_ssid: option_env!("WIFI_SSID").ok_or(Error::Config("WIFI_SSID was not set"))?,
             wifi_password: option_env!("WIFI_PASS")
                 .ok_or(Error::Config("WIFI_PASS was not set"))?,
-            peers: option_env!("ERP_PEERS")
+            peers: option_env!("BORAX_PEERS")
                 .unwrap_or("")
                 .split(',')
                 .map(str::trim)
                 .filter(|peer| !peer.is_empty())
                 .collect(),
             genesis,
-            validator: option_env!("ERP_VALIDATOR") == Some("1"),
+            validator: option_env!("BORAX_VALIDATOR") == Some("1"),
             listen_port,
         })
     }

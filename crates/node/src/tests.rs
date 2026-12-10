@@ -10,6 +10,7 @@ use borax_core::crypto::{Identity, PeerId, SoftwareIdentity};
 use borax_core::genesis::{Genesis, GenesisAccount};
 use borax_core::models::block::Block;
 use borax_core::models::transaction::{Transaction, TransactionData};
+use borax_network::discovery::PeerAddress;
 use borax_network::driver::{NetworkCommand, NetworkEvent};
 use borax_network::hello::{PeerInfo, PeerRole};
 use borax_network::wire::{RejectReason, Request, Response};
@@ -36,6 +37,12 @@ struct Sim {
     queue: VecDeque<(usize, NodeInput)>,
     /// Responses seen by nodes that are plain clients in a test.
     disconnects: Vec<(usize, PeerId)>,
+    /// Addresses nodes can be dialled at.
+    addresses: BTreeMap<PeerAddress, usize>,
+    /// Every dial attempt: who dialled, and what.
+    dials: Vec<(usize, PeerAddress)>,
+    /// Nodes that have been switched off.
+    stopped: BTreeSet<usize>,
 }
 
 fn identity(seed: u8) -> SoftwareIdentity {
@@ -64,6 +71,9 @@ impl Sim {
             next_id: 1_000_000,
             queue: VecDeque::new(),
             disconnects: Vec::new(),
+            addresses: BTreeMap::new(),
+            dials: Vec::new(),
+            stopped: BTreeSet::new(),
         }
     }
 
@@ -132,6 +142,32 @@ impl Sim {
         }
     }
 
+    /// Gives a node an address others can dial, and tells the node.
+    fn listen(&mut self, index: usize) -> PeerAddress {
+        let address = PeerAddress::new("sim", alloc::format!("node-{index}"));
+        self.addresses.insert(address.clone(), index);
+        self.input(
+            index,
+            NodeInput::Network(NetworkEvent::LocalAddress {
+                address: address.clone(),
+            }),
+        );
+        address
+    }
+
+    /// Advances time by `ms` and ticks every node.
+    fn advance(&mut self, ms: u64) {
+        self.now_ms += ms;
+        for index in 0..self.nodes.len() {
+            self.queue.push_back((index, NodeInput::Tick));
+        }
+        self.run();
+    }
+
+    fn linked(&self, a: usize, b: usize) -> bool {
+        self.links.contains(&Self::link(a, b))
+    }
+
     fn index_of(&self, peer: &PeerId) -> Option<usize> {
         self.nodes.iter().position(|node| node.peer == *peer)
     }
@@ -143,6 +179,9 @@ impl Sim {
 
     fn run(&mut self) {
         while let Some((index, input)) = self.queue.pop_front() {
+            if self.stopped.contains(&index) {
+                continue;
+            }
             let actions = self.nodes[index].engine.step(self.now_ms, input);
             for action in actions {
                 match action {
@@ -198,6 +237,16 @@ impl Sim {
                 self.disconnects.push((from, peer));
                 if let Some(to) = self.index_of(&peer) {
                     self.disconnect(from, to);
+                }
+            }
+            NetworkCommand::Dial { address } => {
+                self.dials.push((from, address.clone()));
+                if let Some(&to) = self.addresses.get(&address)
+                    && to != from
+                    && !self.stopped.contains(&to)
+                    && !self.links.contains(&Self::link(from, to))
+                {
+                    self.connect(from, to);
                 }
             }
         }
@@ -835,5 +884,128 @@ fn wake_time_follows_slots_and_request_deadlines() {
     );
     assert_eq!(follower.next_wake_ms(12_000), Some(27_000));
     follower.step(27_000, NodeInput::Tick);
-    assert_eq!(follower.next_wake_ms(27_000), None);
+    // With a peer connected, the next thing due is the discovery round,
+    // one interval after the first step.
+    assert_eq!(follower.next_wake_ms(27_000), Some(42_000));
+}
+
+#[test]
+fn nodes_find_each_other_through_a_common_peer() {
+    let mut sim = Sim::new(Genesis::development());
+    let hub = sim.add(identity(1), NodeConfig::default());
+    let left = sim.add(identity(2), NodeConfig::default());
+    let right = sim.add(identity(3), NodeConfig::default());
+    for node in [hub, left, right] {
+        sim.listen(node);
+    }
+
+    sim.connect(left, hub);
+    assert!(!sim.linked(left, right));
+    // On connecting, `right` asks the hub who it knows, learns of `left`
+    // and dials it.
+    sim.connect(right, hub);
+    assert!(sim.linked(left, right));
+
+    // `left` asks the hub again on its next round and so learns nothing
+    // new, but it already has `right` first-hand.
+    sim.advance(60_000);
+    for node in [hub, left, right] {
+        assert_eq!(sim.nodes[node].engine.known_peer_count(), 2);
+        assert_eq!(sim.nodes[node].engine.peer_count(), 2);
+    }
+}
+
+#[test]
+fn a_node_without_an_address_is_not_advertised() {
+    let mut sim = Sim::new(Genesis::development());
+    let hub = sim.add(identity(1), NodeConfig::default());
+    let hidden = sim.add(identity(2), NodeConfig::default());
+    let other = sim.add(identity(3), NodeConfig::default());
+    sim.listen(hub);
+    sim.listen(other);
+
+    sim.connect(hidden, hub);
+    sim.connect(other, hub);
+    sim.advance(60_000);
+
+    // `hidden` can dial `other`, but nobody can dial `hidden`.
+    assert!(sim.linked(hidden, other));
+    assert!(sim.dials.iter().all(|(from, _)| *from == hidden));
+    assert_eq!(sim.nodes[hub].engine.known_peer_count(), 1);
+}
+
+#[test]
+fn a_node_that_went_away_is_dialled_a_few_times_and_forgotten() {
+    let mut sim = Sim::new(Genesis::development());
+    let hub = sim.add(identity(1), NodeConfig::default());
+    let gone = sim.add(identity(2), NodeConfig::default());
+    let late = sim.add(identity(3), NodeConfig::default());
+    sim.listen(hub);
+    sim.listen(gone);
+
+    sim.connect(gone, hub);
+    assert_eq!(sim.nodes[hub].engine.known_peer_count(), 1);
+    sim.disconnect(gone, hub);
+    sim.stopped.insert(gone);
+
+    // The hub retries with growing gaps, then gives up.
+    for _ in 0..40 {
+        sim.advance(30_000);
+    }
+    let attempts = sim.dials.iter().filter(|(from, _)| *from == hub).count();
+    assert_eq!(attempts, 4);
+    assert_eq!(sim.nodes[hub].engine.known_peer_count(), 0);
+
+    // A node that joins afterwards never hears of it.
+    sim.connect(late, hub);
+    sim.advance(30_000);
+    assert_eq!(sim.nodes[late].engine.known_peer_count(), 1);
+    assert!(sim.dials.iter().all(|(from, _)| *from == hub));
+}
+
+#[test]
+fn discovery_stops_at_the_target_number_of_peers() {
+    let mut sim = Sim::new(Genesis::development());
+    let config = NodeConfig {
+        target_peers: 1,
+        ..NodeConfig::default()
+    };
+    let hub = sim.add(identity(1), NodeConfig::default());
+    let left = sim.add(identity(2), NodeConfig::default());
+    let content = sim.add(identity(3), config);
+    for node in [hub, left, content] {
+        sim.listen(node);
+    }
+
+    sim.connect(left, hub);
+    sim.connect(content, hub);
+    sim.advance(60_000);
+
+    // It knows of `left` but already has the one peer it wants.
+    assert_eq!(sim.nodes[content].engine.known_peer_count(), 2);
+    assert!(sim.dials.iter().all(|(from, _)| *from != content));
+}
+
+#[test]
+fn discovery_can_be_turned_off() {
+    let mut sim = Sim::new(Genesis::development());
+    let quiet = NodeConfig {
+        discovery_interval_ms: None,
+        ..NodeConfig::default()
+    };
+    let hub = sim.add(identity(1), quiet.clone());
+    let left = sim.add(identity(2), quiet.clone());
+    let right = sim.add(identity(3), quiet);
+    for node in [hub, left, right] {
+        sim.listen(node);
+    }
+
+    sim.connect(left, hub);
+    sim.connect(right, hub);
+    sim.advance(60_000);
+
+    assert!(sim.dials.is_empty());
+    assert!(!sim.linked(left, right));
+    let response = sim.ask(hub, &identity(9), Request::Peers);
+    assert_eq!(response, Response::Peers(Vec::new()));
 }

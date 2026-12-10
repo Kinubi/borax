@@ -4,14 +4,14 @@ use std::{env, fs};
 fn main() {
     embuild::espidf::sysenv::output();
 
-    // The chain definition is compiled into the firmware. ERP_GENESIS names
+    // The chain definition is compiled into the firmware. BORAX_GENESIS names
     // the genesis file; without it the firmware joins the development chain.
-    println!("cargo:rerun-if-env-changed=ERP_GENESIS");
-    let genesis = match env::var("ERP_GENESIS") {
+    println!("cargo:rerun-if-env-changed=BORAX_GENESIS");
+    let genesis = match env::var("BORAX_GENESIS") {
         Ok(path) if !path.is_empty() => {
             println!("cargo:rerun-if-changed={path}");
             fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("could not read ERP_GENESIS={path}: {error}"))
+                .unwrap_or_else(|error| panic!("could not read BORAX_GENESIS={path}: {error}"))
         }
         _ => String::new(),
     };

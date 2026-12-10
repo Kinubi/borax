@@ -71,8 +71,18 @@ struct Run {
     #[arg(long, default_value = "/ip4/0.0.0.0/tcp/4001")]
     listen: Vec<Multiaddr>,
     /// libp2p address of a node to stay connected to. May be repeated.
+    /// Further nodes are found by asking these.
     #[arg(long)]
     peer: Vec<Multiaddr>,
+    /// libp2p address to tell other nodes to reach this one at, for a node
+    /// behind a forwarded port. Defaults to the addresses it listens on.
+    /// May be repeated.
+    #[arg(long)]
+    advertise: Vec<Multiaddr>,
+    /// Do not look for peers beyond the configured ones, and do not tell
+    /// peers about each other.
+    #[arg(long)]
+    no_discovery: bool,
     /// Also join the iroh network, so that nodes without a reachable
     /// address can connect to this one.
     #[cfg(feature = "iroh")]
@@ -94,23 +104,8 @@ struct Run {
 
 #[cfg(feature = "iroh")]
 fn parse_iroh_peer(text: &str) -> Result<borax_network::iroh::EndpointAddr, String> {
-    use borax_network::iroh::{EndpointAddr, EndpointId};
-
-    let (id, address) = match text.split_once('@') {
-        Some((id, address)) => (id, Some(address)),
-        None => (text, None),
-    };
-    let id: EndpointId = id
-        .parse()
-        .map_err(|_| format!("`{id}` is not an endpoint id"))?;
-    let mut endpoint = EndpointAddr::new(id);
-    if let Some(address) = address {
-        let address = address
-            .parse()
-            .map_err(|_| format!("`{address}` is not a socket address"))?;
-        endpoint = endpoint.with_ip_addr(address);
-    }
-    Ok(endpoint)
+    borax_network::iroh::parse_address(text)
+        .ok_or_else(|| format!("`{text}` is not an endpoint id or id@ip:port"))
 }
 
 fn identity_path(data_dir: &std::path::Path) -> PathBuf {
@@ -189,6 +184,10 @@ async fn run(args: Run) -> Result<()> {
     options.node.block_retention = args.block_retention;
     options.listen = args.listen;
     options.peers = args.peer;
+    options.advertise = args.advertise;
+    if args.no_discovery {
+        options.node.discovery_interval_ms = None;
+    }
     #[cfg(feature = "iroh")]
     {
         options.iroh = iroh;

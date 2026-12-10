@@ -46,7 +46,11 @@ impl TcpStream {
 
     /// Opens a connection to `address`.
     pub async fn connect(address: SocketAddr) -> io::Result<Self> {
-        let socket = Socket::new(Domain::for_address(address), Type::STREAM, Some(Protocol::TCP))?;
+        let socket = Socket::new(
+            Domain::for_address(address),
+            Type::STREAM,
+            Some(Protocol::TCP),
+        )?;
         socket.set_nonblocking(true)?;
 
         match socket.connect(&SockAddr::from(address)) {

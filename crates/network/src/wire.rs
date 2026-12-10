@@ -13,6 +13,8 @@ use borax_core::crypto::{Hash, VerifyingKey};
 use borax_core::models::block::Block;
 use borax_core::models::transaction::Transaction;
 
+use crate::discovery::PeerRecord;
+
 /// Protocol id of the handshake, for transports that negotiate by name.
 pub const HELLO_PROTOCOL: &str = "/borax/hello/1";
 /// Protocol id of the request/response protocol.
@@ -45,6 +47,8 @@ pub enum Request {
     /// pool. This is what wallets use; nodes gossip with
     /// [`Request::AnnounceTransaction`].
     SubmitTransaction(Transaction),
+    /// Ask for the addresses of nodes the peer knows, its own included.
+    Peers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +63,10 @@ pub enum Response {
     TransactionRejected(RejectReason),
     /// The request could not be served.
     Error(ErrorCode),
+    /// At most
+    /// [`MAX_RECORDS_PER_RESPONSE`](crate::discovery::MAX_RECORDS_PER_RESPONSE)
+    /// records. The receiver verifies each one.
+    Peers(Vec<PeerRecord>),
 }
 
 /// A node's view of the chain.

@@ -27,6 +27,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use borax_core::crypto::Identity;
 
+use crate::discovery::{PeerAddress, TRANSPORT_IROH};
 use crate::driver::{CommandReceiver, EventSender};
 use crate::error::NetworkError;
 use crate::hello::LocalNode;
@@ -75,6 +76,36 @@ impl IrohConfig {
             redial_interval: Duration::from_secs(15),
             service: ServiceConfig::default(),
         }
+    }
+}
+
+/// Reads an endpoint address written as an endpoint id, optionally followed
+/// by `@ip:port`. This is the form iroh addresses take in a
+/// [`PeerAddress`].
+pub fn parse_address(text: &str) -> Option<EndpointAddr> {
+    let (id, socket) = match text.split_once('@') {
+        Some((id, socket)) => (id, Some(socket)),
+        None => (text, None),
+    };
+    let endpoint = EndpointAddr::new(id.parse::<EndpointId>().ok()?);
+    match socket {
+        Some(socket) => Some(endpoint.with_ip_addr(socket.parse().ok()?)),
+        None => Some(endpoint),
+    }
+}
+
+/// The addresses to give other nodes for `endpoint`: the bare endpoint id
+/// with [`Reach::Public`], where address lookup does the rest, and one
+/// `id@ip:port` per local socket address with [`Reach::Direct`].
+fn advertised(endpoint: &Endpoint, reach: Reach) -> Vec<PeerAddress> {
+    let address = endpoint.addr();
+    match reach {
+        Reach::Public => vec![PeerAddress::new(TRANSPORT_IROH, address.id.to_string())],
+        Reach::Direct => address
+            .ip_addrs()
+            .filter(|socket| !socket.ip().is_unspecified())
+            .map(|socket| PeerAddress::new(TRANSPORT_IROH, format!("{}@{socket}", address.id)))
+            .collect(),
     }
 }
 
@@ -227,6 +258,11 @@ impl IrohTransport {
             }
         }));
 
+        let pending = advertised(&endpoint, config.reach)
+            .into_iter()
+            .map(TransportEvent::LocalAddress)
+            .collect();
+
         // Keep one connection to each configured endpoint.
         for address in config.dial {
             let endpoint = endpoint.clone();
@@ -257,7 +293,7 @@ impl IrohTransport {
             reports,
             report,
             connections: HashMap::new(),
-            pending: VecDeque::new(),
+            pending,
             _cancel_on_drop: cancel.clone().drop_guard(),
             cancel,
         }
@@ -401,6 +437,34 @@ impl Transport for IrohTransport {
         if let Some(live) = self.connections.remove(remote) {
             live.connection.close(0u32.into(), b"disconnect");
         }
+    }
+
+    fn dial(&mut self, address: &PeerAddress) {
+        if address.transport != TRANSPORT_IROH {
+            return;
+        }
+        let Some(address) = parse_address(&address.address) else {
+            return;
+        };
+        if self
+            .connections
+            .contains_key(address.id.as_bytes().as_slice())
+        {
+            return;
+        }
+        let endpoint = self.endpoint.clone();
+        let report = self.report.clone();
+        tokio::spawn(self.cancel.clone().run_until_cancelled_owned(async move {
+            match endpoint.connect(address.clone(), ALPN).await {
+                Ok(connection) => {
+                    let _ = report.send(Report::Connected {
+                        connection,
+                        dialer: true,
+                    });
+                }
+                Err(error) => log::debug!("could not connect to {}: {error}", address.id),
+            }
+        }));
     }
 
     fn sleep(&self, duration: Duration) -> BoxFuture<()> {

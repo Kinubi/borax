@@ -2,8 +2,9 @@
 //!
 //! Connections are TCP, secured with Noise and multiplexed with Yamux,
 //! which is also what the embedded [`lite`](crate::lite) stack speaks, so
-//! the two interoperate. Peers are found by dialling configured addresses;
-//! there is no discovery.
+//! the two interoperate. The driver stays connected to the addresses it is
+//! configured with, and dials others when told to (see
+//! [`discovery`](crate::discovery)).
 //!
 //! The driver needs a Tokio runtime.
 
@@ -23,6 +24,7 @@ use libp2p_stream::{Control, IncomingStreams};
 
 use borax_core::crypto::Identity;
 
+use crate::discovery::{PeerAddress, TRANSPORT_LIBP2P};
 use crate::driver::{CommandReceiver, EventSender};
 use crate::error::NetworkError;
 use crate::hello::LocalNode;
@@ -46,6 +48,11 @@ pub struct Libp2pConfig {
     pub dial: Vec<Multiaddr>,
     /// How often to retry peers from `dial` that are not connected.
     pub redial_interval: Duration,
+    /// Addresses to tell other nodes to reach this one at. Leave empty to
+    /// use the addresses the listeners are bound to, which is right on a
+    /// LAN. Set it when the node sits behind a forwarded port or a
+    /// public address that is not on one of its own interfaces.
+    pub advertise: Vec<Multiaddr>,
     pub service: ServiceConfig,
 }
 
@@ -57,6 +64,7 @@ impl Libp2pConfig {
             listen: Vec::new(),
             dial: Vec::new(),
             redial_interval: Duration::from_secs(15),
+            advertise: Vec::new(),
             service: ServiceConfig::default(),
         }
     }
@@ -118,6 +126,13 @@ struct Behaviour {
     ping: ping::Behaviour,
 }
 
+/// `address` with this node's peer id appended, in the form other nodes
+/// dial.
+fn peer_address(address: Multiaddr, peer_id: PeerId) -> PeerAddress {
+    let address = address.with_p2p(peer_id).unwrap_or_else(|address| address);
+    PeerAddress::new(TRANSPORT_LIBP2P, address.to_string())
+}
+
 struct DialTarget {
     address: Multiaddr,
     /// Who answered at `address` last time.
@@ -138,6 +153,8 @@ struct Libp2pTransport {
     listeners: usize,
     listen_addrs: Vec<Multiaddr>,
     listen_error: Option<String>,
+    /// Whether to report listener addresses as they appear.
+    advertise_listeners: bool,
 }
 
 impl Libp2pTransport {
@@ -171,6 +188,14 @@ impl Libp2pTransport {
             .accept(StreamProtocol::new(REQUEST_PROTOCOL))
             .map_err(|error| to_config(&error))?;
 
+        let peer_id = *swarm.local_peer_id();
+        let advertise_listeners = config.advertise.is_empty();
+        let pending = config
+            .advertise
+            .into_iter()
+            .map(|address| TransportEvent::LocalAddress(peer_address(address, peer_id)))
+            .collect();
+
         let listeners = config.listen.len();
         for address in config.listen {
             swarm
@@ -194,10 +219,11 @@ impl Libp2pTransport {
                 .collect(),
             redial_interval: config.redial_interval,
             redial: None,
-            pending: VecDeque::new(),
+            pending,
             listeners,
             listen_addrs: Vec::new(),
             listen_error: None,
+            advertise_listeners,
         })
     }
 
@@ -241,6 +267,13 @@ impl Libp2pTransport {
         match event {
             SwarmEvent::NewListenAddr { address, .. } => {
                 log::info!("listening on {address}");
+                if self.advertise_listeners {
+                    let peer_id = *self.swarm.local_peer_id();
+                    self.pending.push_back(TransportEvent::LocalAddress(peer_address(
+                        address.clone(),
+                        peer_id,
+                    )));
+                }
                 self.listen_addrs.push(address);
             }
             SwarmEvent::ListenerClosed {
@@ -367,6 +400,18 @@ impl Transport for Libp2pTransport {
     fn disconnect(&mut self, remote: &[u8]) {
         if let Ok(peer) = PeerId::from_bytes(remote) {
             let _ = self.swarm.disconnect_peer_id(peer);
+        }
+    }
+
+    fn dial(&mut self, address: &PeerAddress) {
+        if address.transport != TRANSPORT_LIBP2P {
+            return;
+        }
+        let Ok(address) = address.address.parse::<Multiaddr>() else {
+            return;
+        };
+        if let Err(error) = self.swarm.dial(address.clone()) {
+            log::debug!("could not dial {address}: {error}");
         }
     }
 
