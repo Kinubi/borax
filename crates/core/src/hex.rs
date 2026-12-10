@@ -22,7 +22,9 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
         return None;
     }
     let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    text.as_chunks::<2>().0.iter()
+    text.as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
         .collect()
 }
