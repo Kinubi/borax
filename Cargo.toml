@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/core"]
+members = ["crates/core", "crates/network"]
 # Built separately with its own ESP-IDF toolchain and target.
 exclude = ["examples/erp-runtime"]
-default-members = ["crates/core"]
+default-members = ["crates/core", "crates/network"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,11 +16,8 @@ keywords = ["blockchain", "proof-of-stake", "no-std", "embedded", "p2p"]
 categories = ["cryptography::cryptocurrencies", "no-std", "embedded"]
 
 [workspace.dependencies]
-# The published crates are named rust-proof-*; inside the workspace they are
-# imported under the shorter rp_* names.
-rp-core = { package = "rust-proof-core", version = "0.1.0", path = "crates/core" }
-rp-node = { package = "rust-proof-node", version = "0.1.0", path = "crates/node" }
-rp-network = { package = "rust-proof-network", version = "0.1.0", path = "crates/network", default-features = false }
+rust-proof-core = { version = "0.1.0", path = "crates/core" }
+rust-proof-network = { version = "0.1.0", path = "crates/network", default-features = false }
 
 serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }

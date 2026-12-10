@@ -1,29 +1,60 @@
 [package]
-name = "rp-network"
-version = "0.1.0"
-edition = "2024"
+name = "rust-proof-network"
+description = "Wire protocol and network transports (libp2p, iroh, and a small embedded libp2p-compatible stack) for rust-proof nodes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
 
 [features]
-default = []                   # protocol, framing, limits: no_std + alloc
-iroh = ["std", "dep:iroh"]
-libp2p = ["std", "dep:libp2p"]
-bridge = ["iroh", "libp2p"]
-std = []
+# With no features the crate is no_std + alloc and contains only the wire
+# protocol, the handshake and frame encoding.
+default = []
+# Async frame I/O, the multi-transport combinator and the request client.
+std = ["dep:futures", "async-channel/std", "log/std"]
+# The full rust-libp2p stack on tokio. For desktop and server nodes.
+libp2p = ["std", "dep:libp2p", "dep:tokio"]
+# A minimal libp2p-compatible stack (TCP, multistream-select, Noise XX,
+# Yamux, identify, ping) that runs on any executor. For embedded nodes.
+libp2p-lite = ["std", "dep:snow", "dep:yamux", "dep:quick-protobuf", "dep:libp2p-identity"]
+# iroh (QUIC with relays and hole punching) on tokio.
+iroh = ["std", "dep:iroh", "dep:tokio"]
 
 [dependencies]
-postcard = { version = "1", default-features = false, features = ["alloc"] }
-serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+rust-proof-core = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+log = { workspace = true }
+async-channel = { workspace = true }
 unsigned-varint = { version = "0.8", default-features = false }
-iroh = { version = "1.6", optional = true }
+
+futures = { version = "0.3", optional = true }
+tokio = { version = "1.49", optional = true, features = ["rt", "macros", "time", "sync"] }
 libp2p = { version = "0.56.0", optional = true, features = [
-	"tokio",
-	"gossipsub",
-	"kad",
-	"tcp",
-	"noise",
-	"ping",
-	"yamux",
-	"macros",
-	"request-response",
-	"identify",
+    "tokio",
+    "tcp",
+    "noise",
+    "yamux",
+    "ping",
+    "identify",
+    "request-response",
+    "macros",
+    "ecdsa",
 ] }
+iroh = { version = "1.6", optional = true }
+snow = { version = "0.9.6", optional = true, default-features = false, features = ["default-resolver"] }
+yamux = { version = "0.13.10", optional = true }
+quick-protobuf = { version = "0.8.1", optional = true }
+libp2p-identity = { version = "0.2.13", optional = true, default-features = false, features = ["ecdsa", "ed25519", "peerid", "rand"] }
+
+[dev-dependencies]
+tokio = { version = "1.49", features = ["full"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+
+[package.metadata.docs.rs]
+all-features = true
