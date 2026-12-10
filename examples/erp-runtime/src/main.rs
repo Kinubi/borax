@@ -1,8 +1,8 @@
-use erp_runtime::runtime::errors::RuntimeError;
-use esp_idf_svc::log::EspLogger;
-
-fn main() -> Result<(), RuntimeError> {
+fn main() {
     esp_idf_hal::sys::link_patches();
-    EspLogger::initialize_default();
-    erp_runtime::runtime::host::run()
+    esp_idf_svc::log::EspLogger::initialize_default();
+
+    if let Err(error) = erp_runtime::run() {
+        log::error!("node stopped: {error}");
+    }
 }

@@ -1,113 +1,88 @@
-# Embedded Rust-Proof Runtime
+# erp-runtime
 
-`erp-runtime/` is the embedded runtime crate.
+A rust-proof node for the ESP32-P4.
 
-Its target role is not “thin client.” Its target role is:
+This is the same node as `rp-runtime`, built from the same crates. Block
+validation, fork choice, sync, the transaction pool and block production
+are the shared code in `rust-proof-core` and `rust-proof-node`, unchanged.
+The firmware only supplies the parts that differ on a microcontroller:
 
-- embedded runtime that hosts the shared `rp-node` engine
-- first-class peer in the P2P network
-- constrained runtime implementation for ESP-class hardware
+| part | desktop | here |
+|---|---|---|
+| storage | sled | the NVS flash partition (`src/store.rs`) |
+| identity | key file | a key in eFuse, or in NVS (`src/identity.rs`) |
+| network | rust-libp2p | the `lite` stack from `rust-proof-network` over ESP-IDF sockets (`src/socket.rs`) |
+| clock | system time | system time, set by SNTP (`src/wifi.rs`) |
+| settings | command line | build-time environment (`src/config.rs`) |
 
-## Target role
+The device is a full peer: it validates every block itself, can serve
+blocks to others, and can be a validator. It talks directly to `rp-runtime`
+nodes, because the lite stack speaks the same libp2p protocols.
 
-In the target architecture, this crate becomes the embedded runtime shell around the shared engines.
+## Hardware
 
-It should eventually provide:
+Written for an ESP32-P4 board with an ESP32-C6 providing Wi-Fi over
+ESP-Hosted (SDIO), and 16 MB of flash. Other ESP-IDF targets should need
+changes only in `sdkconfig.defaults`, `Cargo.toml` (`mcu`) and
+`.cargo/config.toml` (`target`).
 
-- transport integration for the embedded network stack
-- bounded storage integration
-- timer and wake integration
-- identity and signing integration
-- device-specific recovery and restart behavior
-- optional hosting of a wallet webpage from device storage
+## Building and flashing
 
-The node logic itself should live in `rp-node`, and the blockchain rules should live in `rp-core`.
+You need the ESP Rust toolchain (`espup`), `espflash` and `ldproxy`. The
+first build downloads and builds ESP-IDF, which takes a while.
 
-## What does not belong here
+Settings are compiled in:
 
-This crate should not become the only place where peer logic exists.
+| variable | meaning |
+|---|---|
+| `WIFI_SSID`, `WIFI_PASS` | the network to join (WPA2) |
+| `ERP_PEERS` | nodes to connect to, as comma-separated `host:port` |
+| `ERP_GENESIS` | path to the chain's genesis file. Without it the firmware joins the built-in development chain |
+| `ERP_VALIDATOR` | `1` to propose blocks when this device is selected |
+| `ERP_LISTEN` | a TCP port to accept connections on |
 
-It should not own:
-
-- consensus rules
-- block validation rules
-- canonical encoding rules
-- node sync state machines that need to be shared with desktop nodes
-
-Those belong in `rp-core` and `rp-node`.
-
-## Current state
-
-This crate has moved past pure embedded bring-up and now contains the first real runtime-host slice around `rp-node`.
-
-Current implemented pieces include:
-
-- runtime bootstrap that constructs `NodeEngine`
-- runtime event loop and `NodeAction` dispatch
-- NVS-backed snapshot and block persistence
-- wake scheduling, including a test-only startup heartbeat
-- runtime identity and signing integration
-
-It still includes bring-up-oriented behavior in a few places, especially transport. The major incomplete area is still the embedded network adapter.
-
-It currently also focuses on:
-
-- ESP32-P4 host firmware in Rust
-- ESP-Hosted integration for Wi-Fi via an ESP32-C6 co-processor
-- async Wi-Fi connection flow using `AsyncWifi`
-- embedded task and timing experiments
-
-That means the crate is now an in-progress embedded runtime host, but not yet the finished embedded node runtime.
-
-## Hardware direction
-
-Current target setup:
-
-- ESP32-P4 as the host MCU
-- ESP32-C6 as the Wi-Fi co-processor
-- ESP-Hosted over SDIO
-
-## Runtime direction
-
-The long-term design is:
-
-- `rp-core` provides blockchain rules
-- `rp-node` provides node behavior
-- `erp-runtime` provides the embedded environment implementation for those engines
-
-This lets the ESP participate as a real peer without duplicating node logic.
-
-## Wallet web hosting
-
-If desired, this runtime may later host a wallet webpage directly from the device.
-
-That is a runtime capability, not a node-engine capability.
-
-Recommended security model:
-
-- webpage is served by the runtime
-- key material remains on the device by default
-- browser requests operations from the runtime instead of becoming the default source of truth for keys
-
-## Build and flash
-
-The embedded target configuration for this crate is still target-specific and separate from normal host workflows.
-
-Build from inside this directory with your Wi-Fi credentials when needed.
-
-Optional static bootstrap peers are also configured at build time.
-
-Use `BOOTSTRAP_PEERS` with comma-separated multiaddrs:
+A complete session with a development chain looks like this. On a computer
+on the same network, start a node that listens on all interfaces:
 
 ```sh
-BOOTSTRAP_PEERS=/ip4/192.168.1.10/tcp/4001
-BOOTSTRAP_PEERS=/dns4/bootstrap.example.com/tcp/4001@12D3KooW...
+cargo run -p rp-runtime -- run --dev --validator
 ```
 
-Supported address formats are `/ip4/.../tcp/...` and `/dns4/.../tcp/...`.
-Appending `@<libp2p-peer-id>` pins the expected remote transport identity for that bootstrap entry.
+Then, from this directory, build, flash and watch the device:
 
-`esp-idf-sys` is configured to treat `erp-runtime/` as its local workspace for ESP-IDF assets. That keeps ESP downloads and generated files under this crate, primarily in `erp-runtime/.embuild/`, instead of the repository root.
+```sh
+WIFI_SSID=mynetwork WIFI_PASS=secret ERP_PEERS=192.168.0.10:4001 cargo run
+```
 
-The root `Cargo.toml` is still required because this repository is a Cargo workspace. It is the workspace manifest, not a duplicate package manifest for `erp-runtime`.
- 
+The device joins the network, sets its clock, connects to the node, syncs
+the chain and then follows it block by block, logging each new head.
+
+This directory is its own cargo workspace with its own target and
+toolchain, so cargo commands must be run from here, or through the
+`build-esp` and `run-esp` aliases at the repository root.
+
+## Things to know
+
+**The clock matters.** Slots are derived from wall-clock time. The device
+waits for SNTP before starting the node and cannot run without a time
+server.
+
+**Storage is small and bounded.** The node keeps the last 256 blocks and a
+state snapshot (`NodeConfig::embedded()`), in a 1 MiB NVS partition defined
+in `partitions.csv`. It can restart from that, but it cannot serve the full
+history to a node that syncs from genesis. NVS limits keys to 15
+characters, so each record is stored under a digest of its real key.
+
+**Identity.** If an ECDSA key is provisioned in eFuse and the chip is
+revision 3.0 or later, the node signs with the hardware ECDSA peripheral
+and the private key is never in memory. Otherwise it generates a key on
+first boot and stores it in NVS in the clear. The same key is the device's
+account on the chain and its libp2p identity. The log prints the address at
+startup; send coins to it and stake from it like any other account.
+
+**Blocks must fit in memory.** The device accepts frames up to 64 KiB.
+A chain meant to include devices should keep `max_block_transactions` low
+enough that a full block stays under that.
+
+**One thread.** The node and the network stack run as two futures on one
+thread with a 96 KiB stack. Nothing is spawned.

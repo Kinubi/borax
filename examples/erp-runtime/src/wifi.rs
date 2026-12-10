@@ -1,0 +1,66 @@
+//! Getting the device onto the network and giving it the time.
+
+use embassy_time::{Duration, Timer};
+use embedded_svc::wifi::{AuthMethod, ClientConfiguration, Configuration};
+use esp_idf_hal::modem::Modem;
+use esp_idf_svc::eventloop::EspSystemEventLoop;
+use esp_idf_svc::nvs::EspDefaultNvsPartition;
+use esp_idf_svc::sntp::{EspSntp, SyncStatus};
+use esp_idf_svc::timer::EspTaskTimerService;
+use esp_idf_svc::wifi::{AsyncWifi, EspWifi};
+
+use crate::Error;
+
+/// Joins the configured network and waits for an address.
+pub async fn connect(
+    modem: Modem<'static>,
+    sys_loop: EspSystemEventLoop,
+    nvs: EspDefaultNvsPartition,
+    ssid: &str,
+    password: &str,
+) -> Result<AsyncWifi<EspWifi<'static>>, Error> {
+    let timer = EspTaskTimerService::new().map_err(Error::Esp)?;
+    let mut wifi = AsyncWifi::wrap(
+        EspWifi::new(modem, sys_loop.clone(), Some(nvs)).map_err(Error::Esp)?,
+        sys_loop,
+        timer,
+    )
+    .map_err(Error::Esp)?;
+
+    wifi.set_configuration(&Configuration::Client(ClientConfiguration {
+        ssid: ssid
+            .try_into()
+            .map_err(|_| Error::Config("WIFI_SSID is too long"))?,
+        password: password
+            .try_into()
+            .map_err(|_| Error::Config("WIFI_PASS is too long"))?,
+        auth_method: AuthMethod::WPA2Personal,
+        ..Default::default()
+    }))
+    .map_err(Error::Esp)?;
+
+    wifi.start().await.map_err(Error::Esp)?;
+    wifi.connect().await.map_err(Error::Esp)?;
+    wifi.wait_netif_up().await.map_err(Error::Esp)?;
+
+    let ip = wifi.wifi().sta_netif().get_ip_info().map_err(Error::Esp)?;
+    log::info!("wifi connected, address {}", ip.ip);
+    Ok(wifi)
+}
+
+/// Sets the system clock from the network.
+///
+/// The node cannot run without this: slots are derived from wall-clock
+/// time, and a microcontroller starts at 1970. Returns the SNTP service,
+/// which must be kept alive to keep the clock disciplined.
+pub async fn sync_clock() -> Result<EspSntp<'static>, Error> {
+    let sntp = EspSntp::new_default().map_err(Error::Esp)?;
+    for _ in 0..600 {
+        if sntp.get_sync_status() == SyncStatus::Completed {
+            log::info!("clock set from the network");
+            return Ok(sntp);
+        }
+        Timer::after(Duration::from_millis(100)).await;
+    }
+    Err(Error::Config("no answer from the time server"))
+}

@@ -1,4 +1,4 @@
 [alias]
 # Use --manifest-path to find the independent project
-run-esp = "run --manifest-path erp-runtime/Cargo.toml --config erp-runtime/.cargo/config.toml"
-build-esp = "build --manifest-path erp-runtime/Cargo.toml --config erp-runtime/.cargo/config.toml"
+run-esp = "run --manifest-path examples/erp-runtime/Cargo.toml --config examples/erp-runtime/.cargo/config.toml"
+build-esp = "build --manifest-path examples/erp-runtime/Cargo.toml --config examples/erp-runtime/.cargo/config.toml"
