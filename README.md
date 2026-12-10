@@ -1,79 +1,88 @@
-# rust-proof workspace
+# rust-proof
 
-`rust-proof` is being redesigned around a single blockchain engine, a single node engine, multiple runtimes, and one wallet application.
+A small proof-of-stake blockchain in Rust that runs the same node on a
+server and on a microcontroller.
 
-## Target architecture
+It is three library crates and three example programs built from them.
 
-The target logical crates are:
+## Crates
 
-- `rp-core`
-	- blockchain engine
-	- `no_std + alloc`
-- `rp-node`
-	- device-agnostic node engine
-	- `no_std + alloc`
-- `rp-runtime`
-	- desktop or server runtime that hosts `rp-node`
-	- `std`
-- `erp-runtime`
-	- embedded runtime that hosts `rp-node`
-	- target-specific embedded integration
-- `rp-client`
-	- wallet and operator application
-	- `std`
+| crate | what it is | `no_std` |
+|---|---|---|
+| [`rust-proof-core`](crates/core) | The consensus rules: transactions, blocks, the account ledger, staking, slashing, block validation and fork choice. Pure functions over plain data. | yes |
+| [`rust-proof-node`](crates/node) | The node: chain storage, fork handling, sync, transaction pool, block production. A synchronous state machine with no I/O of its own. | yes |
+| [`rust-proof-network`](crates/network) | The peer protocol, and three transports that carry it: rust-libp2p, a small libp2p-compatible stack for embedded targets, and iroh. | protocol layer only |
 
-The core idea is simple:
+The split is by what each crate has to know. `core` knows nothing about
+time, storage or peers. `node` knows what to do with blocks and peers but
+not how bytes reach them. `network` moves bytes and knows nothing about
+what a block means.
 
-- consensus and state transition live in one place
-- node behavior and sync logic live in one place
-- desktop and embedded nodes share the same node engine
-- runtimes implement transport, storage, timers, and process integration
-- the wallet is a separate application layer and may optionally ship static web assets that a runtime can host
+## Examples
 
-## Current repository state
+| program | what it is |
+|---|---|
+| [`rp-runtime`](examples/rp-runtime) | A node for desktops and servers: sled, key files, libp2p and iroh. |
+| [`erp-runtime`](examples/erp-runtime) | The same node as firmware for the ESP32-P4: NVS flash, an eFuse key, the embedded network stack. |
+| [`rp-wallet`](examples/rp-wallet) | A command-line wallet. |
 
-The repository now uses the target crate names at the directory level, and the shared-engine crates have first implementation slices in place.
+The two runtimes are thin on purpose. Each is a few hundred lines that
+pick a database, a key store, a clock and a transport, and hand them to the
+shared node. They are meant to be read and copied as the starting point for
+other clients.
 
-Current directories map to the target design like this:
+## Quick start
 
-- `rp-core/`
-	- first shared blockchain-engine slice
-	- `no_std + alloc`
-	- canonical models, state transition, hashing, and fork-choice logic
-- `rp-node/`
-	- first shared node-engine slice
-	- `no_std + alloc`
-	- event and action contract, message codec, import orchestration, and peer-state foundation
-- `rp-runtime/`
-	- transitional runtime shell crate for the desktop or server side
-- `rp-client/`
-	- wallet and operator application scaffold
-- `erp-runtime/`
-	- embedded runtime scaffold
+```sh
+# A development chain with one validator.
+cargo run -p rp-runtime -- run --dev --validator
 
-## Design rules
+# In another terminal: a wallet.
+cargo run -p rp-wallet -- new
+cargo run -p rp-wallet -- --dev --dev-validator transfer <address printed above> 5000
+cargo run -p rp-wallet -- --dev balance
+```
 
-1. `rp-core` owns blockchain rules and nothing else.
-2. `rp-node` owns node behavior and nothing else.
-3. `rp-runtime` and `erp-runtime` are thin runtime shells.
-4. Desktop and embedded peers use the same node engine.
-5. The embedded side is a first-class peer runtime, not a second-class client.
-6. The wallet lives in `rp-client`, not inside the node engine.
+See each example's README for more, including how to start a chain of your
+own and how to add an ESP32 to it.
 
-## Detailed design
+## How it works, briefly
 
-See [docs/system-design.md](docs/system-design.md) for the full architecture.
+Time is divided into slots. For each slot one validator is chosen, weighted
+by stake, and may propose one block. Nodes follow the longest valid chain
+and treat blocks a configured depth below the head as final. A validator
+that signs two blocks for the same slot can be reported by anyone and loses
+its stake.
 
-See [ROADMAP.md](ROADMAP.md) for the migration plan.
+Accounts are P-256 public keys. Transactions transfer coins, stake them,
+start a stake withdrawal, or report a double-signing validator. Every block
+header commits to its transactions and to the full state after it.
 
-See [PHASE_1_BUILD_PLAN.md](PHASE_1_BUILD_PLAN.md) for the next execution phase.
+Peers speak one request/response protocol over whichever transport
+connects them. A node on two transports relays between them, which is how
+an embedded device on a LAN and a laptop behind a NAT end up on the same
+chain.
 
-## Current build notes
+[docs/architecture.md](docs/architecture.md) describes all of this in
+detail, including what the design does not attempt.
 
-The workspace is still in a transitional state.
+## Status
 
-- `rp-core/` and `rp-node/` now compile as shared-engine crates in `no_std + alloc` form
-- the shared engine path now owns the blockchain and node boundaries, while runtime adapters remain outside it
-- `rp-runtime/` still needs its Phase 2 rewrite around the shared node contract
-- `erp-runtime/` now has a first Phase 2 runtime-host slice in place, including node hosting, storage, wake, and identity adapters plus transport scaffolding
-- `erp-runtime/` keeps embedded target-specific configuration
+Version 0.1. The code is tested, including multi-node tests over real
+sockets, but it has not been audited and the consensus design has known
+limits that are listed in the architecture document. It is suitable for
+learning, experiments and private test networks. Do not use it to hold
+anything of value.
+
+## Building
+
+```sh
+cargo test --workspace --all-features
+```
+
+`examples/erp-runtime` is a separate cargo workspace that needs the ESP
+toolchain; see its README.
+
+## License
+
+MIT or Apache-2.0, at your option.
