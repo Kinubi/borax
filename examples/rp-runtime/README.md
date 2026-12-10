@@ -1,11 +1,110 @@
 # rp-runtime
 
-`rp-runtime/` is the desktop or server runtime crate.
+A rust-proof node for desktops and servers.
 
-Its target role is:
+The node's behaviour is in `rust-proof-node` and the transports are in
+`rust-proof-network`. This program only chooses the parts for one kind of
+machine and connects them: sled for storage, key files for identity, the
+system clock for time, libp2p (and optionally iroh) for the network. The
+whole assembly is one function, `node::start`, of about a hundred lines.
 
-- host the shared `rp-node` engine
-- provide transport, storage, timers, and process lifecycle integration
-- stay thin and avoid owning canonical node logic
+## Trying it
 
-This crate is currently only a skeleton. The real implementation work is still ahead.
+Start a throwaway chain with one validator:
+
+```sh
+cargo run -p rp-runtime -- run --dev --validator
+```
+
+`--dev` uses a chain definition that is compiled in, with a validator key
+that is public. It is for experiments only.
+
+The node prints its libp2p address. In a second terminal, start a node that
+follows it:
+
+```sh
+cargo run -p rp-runtime -- run --dev \
+    --data-dir data-2 --listen /ip4/0.0.0.0/tcp/4002 \
+    --peer /ip4/127.0.0.1/tcp/4001/p2p/<peer id printed by the first node>
+```
+
+Stop either node and start it again; it carries on from its database.
+
+## A chain of your own
+
+```sh
+# Creates data/identity.key and a genesis file that makes it the validator.
+cargo run -p rp-runtime -- init --chain-id 42
+
+# Start the validator.
+cargo run -p rp-runtime -- run --genesis genesis.json --validator
+```
+
+`genesis.json` holds the chain parameters and the starting accounts. Edit
+it before the first start to change the slot length or to add accounts
+(`rp-runtime address --data-dir <dir>` prints the address of another
+node's identity). Every node must be started with an identical file; nodes
+with different files refuse to connect to each other. The chain's clock
+starts at `genesis_time_ms`, so create the file shortly before starting.
+
+To add a validator later, send it coins and have it submit a stake
+transaction; see the wallet example.
+
+## Commands
+
+```
+rp-runtime init     [--data-dir DIR] [--genesis FILE] [--chain-id N] [--balance N] [--stake N]
+rp-runtime run      [--data-dir DIR] (--genesis FILE | --dev) [--validator]
+                    [--listen ADDR]... [--peer ADDR]...
+                    [--iroh] [--iroh-peer ID[@IP:PORT]]... [--iroh-direct]
+                    [--block-retention N]
+rp-runtime address  [--data-dir DIR]
+```
+
+Set `RUST_LOG=debug` for more detail.
+
+## Two networks at once
+
+With `--iroh` the node also listens on an iroh endpoint and prints its
+endpoint id. A node elsewhere, with no open port, can then join with:
+
+```sh
+rp-runtime run --genesis genesis.json --listen /ip4/127.0.0.1/tcp/0 \
+    --iroh-peer <endpoint id>
+```
+
+The first node is now a peer on both networks. Blocks from its libp2p
+peers, including embedded devices running `erp-runtime`, reach its iroh
+peers and the other way round, because it validates and re-announces
+everything it accepts. No separate bridge program is involved.
+
+Build with `--no-default-features` to leave iroh out and shorten the
+build.
+
+## Files in the data directory
+
+| file | contents |
+|---|---|
+| `identity.key` | the node's chain key; this is what holds its coins and stake |
+| `libp2p.key` | the key behind its libp2p peer id |
+| `iroh.key` | the key behind its iroh endpoint id |
+| `db/` | blocks and state |
+
+Key files are hex and are not encrypted. Protect the directory accordingly.
+
+## Using it as a base
+
+The crate is also a library. `node::start` returns a handle with a channel
+for submitting transactions and a channel of notifications, so another
+program can embed a node:
+
+```rust,ignore
+let running = rp_runtime::node::start(options).await?;
+while let Ok(notification) = running.notifications.recv().await {
+    // update a UI, feed an indexer, ...
+}
+```
+
+To change one of the parts, copy `node::start` and replace it: implement
+`KeyValueStore` for another database, pass a different `Identity`, or add
+a transport to the `MultiNetwork`.

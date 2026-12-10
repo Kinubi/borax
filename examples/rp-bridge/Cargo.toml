@@ -1,8 +1,0 @@
-[package]
-name = "rp-bridge"
-version = "0.1.0"
-edition = "2024"
-publish = false
-
-[dependencies]
-rp-network = { path = "../../crates/network", features = ["bridge"] }

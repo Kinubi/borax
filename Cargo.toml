@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/node", "crates/network"]
+members = ["crates/core", "crates/node", "crates/network", "examples/rp-runtime"]
 # Built separately with its own ESP-IDF toolchain and target.
 exclude = ["examples/erp-runtime"]
-default-members = ["crates/core", "crates/node", "crates/network"]
+default-members = ["crates/core", "crates/node", "crates/network", "examples/rp-runtime"]
 
 [workspace.package]
 version = "0.1.0"
