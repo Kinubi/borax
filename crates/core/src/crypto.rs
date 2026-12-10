@@ -166,7 +166,15 @@ mod tests {
         assert_eq!(identity.public_key_bytes(), restored.public_key_bytes());
 
         let signature = identity.sign(b"message").unwrap();
-        identity.verifying_key().verify(b"message", &signature).unwrap();
-        assert!(identity.verifying_key().verify(b"other", &signature).is_err());
+        identity
+            .verifying_key()
+            .verify(b"message", &signature)
+            .unwrap();
+        assert!(
+            identity
+                .verifying_key()
+                .verify(b"other", &signature)
+                .is_err()
+        );
     }
 }

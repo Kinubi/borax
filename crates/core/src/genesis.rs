@@ -113,7 +113,10 @@ impl Genesis {
         let mut supply = 0u64;
         let mut has_validator = false;
         for account in &self.accounts {
-            if seen.insert(verifying_key_to_bytes(&account.key), ()).is_some() {
+            if seen
+                .insert(verifying_key_to_bytes(&account.key), ())
+                .is_some()
+            {
                 return Err(GenesisError::DuplicateAccount);
             }
             supply = supply
@@ -137,10 +140,7 @@ impl Genesis {
 
     /// The ledger before block 1.
     pub fn state(&self) -> State {
-        let mut state = State::new(tagged_hash(
-            "rust-proof/genesis-seed",
-            &[&self.hash()],
-        ));
+        let mut state = State::new(tagged_hash("rust-proof/genesis-seed", &[&self.hash()]));
         for account in &self.accounts {
             state.accounts.insert(
                 verifying_key_to_bytes(&account.key),
@@ -234,7 +234,10 @@ mod tests {
     fn development_genesis_is_valid_and_deterministic() {
         let genesis = Genesis::development();
         assert_eq!(genesis.validate(), Ok(()));
-        assert_eq!(genesis.block().hash(), Genesis::development().block().hash());
+        assert_eq!(
+            genesis.block().hash(),
+            Genesis::development().block().hash()
+        );
         assert_eq!(genesis.state().validators.len(), 1);
     }
 

@@ -34,8 +34,12 @@ impl SlashProof {
         if self.first.header.hash() == self.second.header.hash() {
             return Err(SlashError::IdenticalHeaders);
         }
-        self.first.verify().map_err(|_| SlashError::InvalidSignature)?;
-        self.second.verify().map_err(|_| SlashError::InvalidSignature)?;
+        self.first
+            .verify()
+            .map_err(|_| SlashError::InvalidSignature)?;
+        self.second
+            .verify()
+            .map_err(|_| SlashError::InvalidSignature)?;
         Ok(())
     }
 

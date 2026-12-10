@@ -25,7 +25,10 @@ pub enum DecodeError {
 pub enum TxError {
     InvalidSignature,
     /// The transaction's sequence number is not the sender's next nonce.
-    BadSequence { expected: u64, found: u64 },
+    BadSequence {
+        expected: u64,
+        found: u64,
+    },
     /// The sender cannot cover the amount plus the fee.
     InsufficientBalance,
     InsufficientStake,
@@ -69,7 +72,10 @@ pub enum BlockError {
     BodyRootMismatch,
     StateRootMismatch,
     /// The transaction at `index` failed to apply.
-    Transaction { index: usize, error: TxError },
+    Transaction {
+        index: usize,
+        error: TxError,
+    },
     Crypto(CryptoError),
 }
 
@@ -108,4 +114,11 @@ macro_rules! debug_display {
     )*};
 }
 
-debug_display!(CryptoError, DecodeError, TxError, SlashError, BlockError, GenesisError);
+debug_display!(
+    CryptoError,
+    DecodeError,
+    TxError,
+    SlashError,
+    BlockError,
+    GenesisError
+);

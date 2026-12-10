@@ -105,7 +105,10 @@ impl Block {
     }
 
     pub fn verify_signature(&self) -> Result<(), BlockError> {
-        let signature = self.signature.as_ref().ok_or(BlockError::MissingSignature)?;
+        let signature = self
+            .signature
+            .as_ref()
+            .ok_or(BlockError::MissingSignature)?;
         self.header
             .verify_signature(signature)
             .map_err(|_| BlockError::InvalidSignature)

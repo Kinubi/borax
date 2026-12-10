@@ -1,5 +1,6 @@
 //! Transactions.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +29,7 @@ pub enum TransactionData {
     Unstake { amount: u64 },
     /// Report a validator that signed two different blocks for one slot.
     /// The offender's stake and unbonding funds are destroyed.
-    Slash { proof: SlashProof },
+    Slash { proof: Box<SlashProof> },
 }
 
 /// A signed instruction from one account.

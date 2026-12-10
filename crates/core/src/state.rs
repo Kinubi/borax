@@ -324,7 +324,8 @@ impl State {
             }
         }
         if let Some(offender) = slashed {
-            self.validators.retain(|validator| validator.key != offender);
+            self.validators
+                .retain(|validator| validator.key != offender);
         }
         Ok(())
     }
@@ -467,6 +468,7 @@ mod tests {
     use crate::genesis::Genesis;
     use crate::models::block::{BlockHeader, SignedHeader};
     use crate::models::slashing::SlashProof;
+    use alloc::boxed::Box;
 
     const PROPOSER: PublicKeyBytes = [2u8; PUBLIC_KEY_SIZE];
 
@@ -517,14 +519,19 @@ mod tests {
         let (params, mut state, sender) = setup();
         let poor = identity(11);
         let fund = sign(&params, &sender, transfer_to(&poor, 100), 0, 0);
-        state.apply_transaction(&params, &fund, 1, &PROPOSER).unwrap();
+        state
+            .apply_transaction(&params, &fund, 1, &PROPOSER)
+            .unwrap();
 
         let tx = sign(&params, &poor, transfer_to(&sender, 100), 0, 1);
         assert_eq!(
             state.apply_transaction(&params, &tx, 1, &PROPOSER),
             Err(TxError::InsufficientBalance)
         );
-        assert_eq!(state.check_transaction(&params, &tx), Err(TxError::InsufficientBalance));
+        assert_eq!(
+            state.check_transaction(&params, &tx),
+            Err(TxError::InsufficientBalance)
+        );
     }
 
     #[test]
@@ -543,8 +550,18 @@ mod tests {
         // A pool accepts a future sequence number; a block does not.
         assert_eq!(state.check_transaction(&params, &wrong_sequence), Ok(()));
 
-        let too_small_stake = sign(&params, &identity(12), TransactionData::Stake { amount: 1 }, 0, 0);
-        assert!(state.apply_transaction(&params, &too_small_stake, 1, &PROPOSER).is_err());
+        let too_small_stake = sign(
+            &params,
+            &identity(12),
+            TransactionData::Stake { amount: 1 },
+            0,
+            0,
+        );
+        assert!(
+            state
+                .apply_transaction(&params, &too_small_stake, 1, &PROPOSER)
+                .is_err()
+        );
 
         let zero = sign(&params, &sender, transfer_to(&identity(10), 0), 0, 1);
         assert_eq!(
@@ -577,10 +594,20 @@ mod tests {
         let (params, mut state, sender) = setup();
         let newcomer = identity(13);
         let fund = sign(&params, &sender, transfer_to(&newcomer, 50_000), 0, 0);
-        state.apply_transaction(&params, &fund, 1, &PROPOSER).unwrap();
+        state
+            .apply_transaction(&params, &fund, 1, &PROPOSER)
+            .unwrap();
 
-        let stake = sign(&params, &newcomer, TransactionData::Stake { amount: 40_000 }, 0, 0);
-        state.apply_transaction(&params, &stake, 1, &PROPOSER).unwrap();
+        let stake = sign(
+            &params,
+            &newcomer,
+            TransactionData::Stake { amount: 40_000 },
+            0,
+            0,
+        );
+        state
+            .apply_transaction(&params, &stake, 1, &PROPOSER)
+            .unwrap();
         assert_eq!(state.stake(&newcomer.verifying_key()), 40_000);
         assert_eq!(state.validators.len(), 1, "set is fixed within an epoch");
 
@@ -597,8 +624,16 @@ mod tests {
         let key = validator.verifying_key();
         let balance_before = state.balance(&key);
 
-        let unstake = sign(&params, &validator, TransactionData::Unstake { amount: 1_000 }, 0, 0);
-        state.apply_transaction(&params, &unstake, 5, &PROPOSER).unwrap();
+        let unstake = sign(
+            &params,
+            &validator,
+            TransactionData::Unstake { amount: 1_000 },
+            0,
+            0,
+        );
+        state
+            .apply_transaction(&params, &unstake, 5, &PROPOSER)
+            .unwrap();
         assert_eq!(state.stake(&key), 99_000);
         assert_eq!(state.balance(&key), balance_before);
 
@@ -608,7 +643,12 @@ mod tests {
 
         state.begin_block(&params, unlock_slot, &[0u8; 32]);
         assert_eq!(state.balance(&key), balance_before + 1_000);
-        assert!(state.account(&verifying_key_to_bytes(&key)).unstaking.is_empty());
+        assert!(
+            state
+                .account(&verifying_key_to_bytes(&key))
+                .unstaking
+                .is_empty()
+        );
     }
 
     #[test]
@@ -633,15 +673,33 @@ mod tests {
             second: signed([2; 32]),
         };
 
-        let slash = sign(&params, &reporter, TransactionData::Slash { proof: proof.clone() }, 0, 0);
-        state.apply_transaction(&params, &slash, 10, &PROPOSER).unwrap();
+        let slash = sign(
+            &params,
+            &reporter,
+            TransactionData::Slash {
+                proof: Box::new(proof.clone()),
+            },
+            0,
+            0,
+        );
+        state
+            .apply_transaction(&params, &slash, 10, &PROPOSER)
+            .unwrap();
 
         assert_eq!(state.stake(&validator.verifying_key()), 0);
         assert!(state.validators.is_empty());
         assert_eq!(state.proposer_for_slot(11), None);
 
         // The same evidence cannot be used twice.
-        let again = sign(&params, &reporter, TransactionData::Slash { proof }, 1, 0);
+        let again = sign(
+            &params,
+            &reporter,
+            TransactionData::Slash {
+                proof: Box::new(proof),
+            },
+            1,
+            0,
+        );
         assert_eq!(
             state.apply_transaction(&params, &again, 10, &PROPOSER),
             Err(TxError::Slash(SlashError::NothingAtStake))
@@ -672,7 +730,10 @@ mod tests {
                 large_wins += 1;
             }
         }
-        assert!(large_wins > 360, "large validator won {large_wins} of 400 slots");
+        assert!(
+            large_wins > 360,
+            "large validator won {large_wins} of 400 slots"
+        );
         assert!(large_wins < 400, "small validator should win occasionally");
     }
 
@@ -691,10 +752,15 @@ mod tests {
         assert_ne!(changed.state_root(), root);
 
         let mut changed = state.clone();
-        changed.accounts.get_mut(&key).unwrap().unstaking.push(UnstakeRequest {
-            amount: 1,
-            unlock_slot: 1,
-        });
+        changed
+            .accounts
+            .get_mut(&key)
+            .unwrap()
+            .unstaking
+            .push(UnstakeRequest {
+                amount: 1,
+                unlock_slot: 1,
+            });
         assert_ne!(changed.state_root(), root);
 
         let mut changed = state.clone();
@@ -709,8 +775,16 @@ mod tests {
     #[test]
     fn snapshot_round_trip() {
         let (params, mut state, validator) = setup();
-        let unstake = sign(&params, &validator, TransactionData::Unstake { amount: 5 }, 0, 0);
-        state.apply_transaction(&params, &unstake, 1, &PROPOSER).unwrap();
+        let unstake = sign(
+            &params,
+            &validator,
+            TransactionData::Unstake { amount: 5 },
+            0,
+            0,
+        );
+        state
+            .apply_transaction(&params, &unstake, 1, &PROPOSER)
+            .unwrap();
 
         let bytes = state.to_bytes();
         let restored = State::from_bytes(&bytes).unwrap();
@@ -720,6 +794,9 @@ mod tests {
         assert!(State::from_bytes(&bytes[..bytes.len() - 1]).is_err());
         let mut trailing = bytes;
         trailing.push(0);
-        assert_eq!(State::from_bytes(&trailing), Err(DecodeError::TrailingBytes));
+        assert_eq!(
+            State::from_bytes(&trailing),
+            Err(DecodeError::TrailingBytes)
+        );
     }
 }

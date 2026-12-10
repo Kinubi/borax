@@ -280,29 +280,49 @@ mod tests {
         let (genesis, validator) = dev();
         let parent = genesis.block();
         let state = genesis.state();
-        let good = build_block(&genesis.params, &parent.header, &state, 2, vec![], &validator)
-            .unwrap()
-            .block;
+        let good = build_block(
+            &genesis.params,
+            &parent.header,
+            &state,
+            2,
+            vec![],
+            &validator,
+        )
+        .unwrap()
+        .block;
         let resign = |header: BlockHeader, transactions: Vec<Transaction>| {
             Block::sign(header, transactions, &validator).unwrap()
         };
-        let check = |block: &Block| apply_block(&genesis.params, &parent.header, &state, block).err();
+        let check =
+            |block: &Block| apply_block(&genesis.params, &parent.header, &state, block).err();
 
         let mut header = good.header.clone();
         header.previous_hash = [1; 32];
-        assert_eq!(check(&resign(header, vec![])), Some(BlockError::WrongParent));
+        assert_eq!(
+            check(&resign(header, vec![])),
+            Some(BlockError::WrongParent)
+        );
 
         let mut header = good.header.clone();
         header.height = 5;
-        assert_eq!(check(&resign(header, vec![])), Some(BlockError::InvalidHeight));
+        assert_eq!(
+            check(&resign(header, vec![])),
+            Some(BlockError::InvalidHeight)
+        );
 
         let mut header = good.header.clone();
         header.slot = 0;
-        assert_eq!(check(&resign(header, vec![])), Some(BlockError::InvalidSlot));
+        assert_eq!(
+            check(&resign(header, vec![])),
+            Some(BlockError::InvalidSlot)
+        );
 
         let mut header = good.header.clone();
         header.state_root = [1; 32];
-        assert_eq!(check(&resign(header, vec![])), Some(BlockError::StateRootMismatch));
+        assert_eq!(
+            check(&resign(header, vec![])),
+            Some(BlockError::StateRootMismatch)
+        );
 
         let mut unsigned = good.clone();
         unsigned.signature = None;
@@ -364,7 +384,10 @@ mod tests {
         for slot in 1..=64 {
             let by_a = build_block(&genesis.params, &parent.header, &state, slot, vec![], &a);
             let by_b = build_block(&genesis.params, &parent.header, &state, slot, vec![], &b);
-            assert!(by_a.is_ok() != by_b.is_ok(), "exactly one proposer per slot");
+            assert!(
+                by_a.is_ok() != by_b.is_ok(),
+                "exactly one proposer per slot"
+            );
             built_by_a += by_a.is_ok() as u32;
             built_by_b += by_b.is_ok() as u32;
         }
@@ -377,7 +400,15 @@ mod tests {
         let parent = genesis.block();
         let state = genesis.state();
         let build = |slot| {
-            build_block(&genesis.params, &parent.header, &state, slot, vec![], &validator).unwrap()
+            build_block(
+                &genesis.params,
+                &parent.header,
+                &state,
+                slot,
+                vec![],
+                &validator,
+            )
+            .unwrap()
         };
 
         let early = build(1);
