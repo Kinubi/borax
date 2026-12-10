@@ -1,83 +1,110 @@
-use sha2::{ Digest, Sha256 };
+//! Canonical byte encoding.
+//!
+//! Anything that is hashed or signed is first turned into bytes with
+//! [`ToBytes`]. The encoding is fixed-width and big-endian, with `u64` length
+//! prefixes on sequences, so two honest nodes always produce identical bytes
+//! for identical values. Wire and storage formats are free to use something
+//! else (the other crates use `postcard`); only these bytes feed consensus.
+
 use alloc::vec::Vec;
 
-use crate::crypto::{ VerifyingKey, verifying_key_bytes };
+use crate::crypto::{VerifyingKey, verifying_key_to_bytes};
+use crate::errors::DecodeError;
 
-/// A trait for converting a type into a flat array of bytes.
-/// This is essential for hashing and network transmission.
+/// Converts a value into its canonical bytes.
 pub trait ToBytes {
-    /// Converts the type into a `Vec<u8>`.
-    fn to_bytes(&self) -> Vec<u8>;
+    fn write_bytes(&self, out: &mut Vec<u8>);
+
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write_bytes(&mut out);
+        out
+    }
 }
 
-/// A trait for converting a flat array of bytes back into a type.
+/// Parses a value from the bytes produced by [`ToBytes`].
 pub trait FromBytes: Sized {
-    /// Converts a `&[u8]` back into the type.
-    fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str>;
-}
-
-/// A trait for hashing a type.
-pub trait Hashable {
-    /// Returns the SHA-256 hash of the type as a 32-byte array.
-    fn hash(&self) -> [u8; 32];
+    fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError>;
 }
 
 impl ToBytes for u64 {
-    fn to_bytes(&self) -> Vec<u8> {
-        let bytes = self.to_be_bytes();
-        bytes.to_vec()
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_be_bytes());
     }
 }
 
-impl ToBytes for &'static str {
-    fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        let len = self.len() as u64;
-        bytes.extend_from_slice(&len.to_be_bytes());
-        bytes.extend_from_slice(self.as_bytes());
-        bytes
-    }
-}
-
-impl<T: ToBytes> ToBytes for Vec<T> {
-    fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        let len = self.len() as u64;
-        bytes.extend_from_slice(&len.to_be_bytes());
-        for item in self.iter() {
-            bytes.extend_from_slice(&item.to_bytes());
-        }
-        bytes
+impl ToBytes for u32 {
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_be_bytes());
     }
 }
 
 impl ToBytes for [u8; 32] {
-    fn to_bytes(&self) -> Vec<u8> {
-        self.to_vec()
-    }
-}
-
-impl ToBytes for Vec<u8> {
-    fn to_bytes(&self) -> Vec<u8> {
-        self.clone()
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(self);
     }
 }
 
 impl ToBytes for VerifyingKey {
-    fn to_bytes(&self) -> Vec<u8> {
-        verifying_key_bytes(self)
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&verifying_key_to_bytes(self));
     }
 }
 
-impl<T: ToBytes> Hashable for T {
-    fn hash(&self) -> [u8; 32] {
-        let bytes = self.to_bytes();
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let result = hasher.finalize();
-        let mut hash = [0u8; 32];
-        hash.copy_from_slice(&result);
-        hash
+impl<T: ToBytes> ToBytes for [T] {
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        (self.len() as u64).write_bytes(out);
+        for item in self {
+            item.write_bytes(out);
+        }
+    }
+}
+
+/// Cursor over canonical bytes, used by [`FromBytes`] implementations.
+pub struct Reader<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes }
+    }
+
+    pub fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
+        if self.bytes.len() < len {
+            return Err(DecodeError::UnexpectedEof);
+        }
+        let (head, tail) = self.bytes.split_at(len);
+        self.bytes = tail;
+        Ok(head)
+    }
+
+    pub fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
+        let mut out = [0u8; N];
+        out.copy_from_slice(self.take(N)?);
+        Ok(out)
+    }
+
+    pub fn u64(&mut self) -> Result<u64, DecodeError> {
+        Ok(u64::from_be_bytes(self.array()?))
+    }
+
+    /// Reads a sequence length and checks it is plausible for the remaining
+    /// input, so a corrupt length cannot trigger a huge allocation.
+    pub fn len(&mut self, min_item_size: usize) -> Result<usize, DecodeError> {
+        let len = usize::try_from(self.u64()?).map_err(|_| DecodeError::InvalidValue)?;
+        if len.saturating_mul(min_item_size.max(1)) > self.bytes.len() {
+            return Err(DecodeError::UnexpectedEof);
+        }
+        Ok(len)
+    }
+
+    pub fn finish(self) -> Result<(), DecodeError> {
+        if self.bytes.is_empty() {
+            Ok(())
+        } else {
+            Err(DecodeError::TrailingBytes)
+        }
     }
 }
 
@@ -87,40 +114,20 @@ mod tests {
     use alloc::vec;
 
     #[test]
-    fn test_u64_to_bytes() {
-        let num: u64 = 42;
-        let bytes = num.to_bytes();
-        assert_eq!(bytes, vec![0, 0, 0, 0, 0, 0, 0, 42]);
+    fn integers_are_big_endian() {
+        assert_eq!(42u64.to_bytes(), vec![0, 0, 0, 0, 0, 0, 0, 42]);
     }
 
     #[test]
-    fn test_string_to_bytes() {
-        let s = "hello";
-        let bytes = s.to_bytes();
-        // Length of "hello" is 5. So first 8 bytes should be 5.
-        let mut expected = vec![0, 0, 0, 0, 0, 0, 0, 5];
-        expected.extend_from_slice(b"hello");
-        assert_eq!(bytes, expected);
+    fn slices_are_length_prefixed() {
+        let bytes = [1u64, 2u64].as_slice().to_bytes();
+        assert_eq!(bytes.len(), 24);
+        assert_eq!(bytes[7], 2);
     }
 
     #[test]
-    fn test_vec_to_bytes() {
-        let v: Vec<u64> = vec![1, 2];
-        let bytes = v.to_bytes();
-        // Length of vec is 2.
-        let mut expected = vec![0, 0, 0, 0, 0, 0, 0, 2];
-        // First element is 1
-        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
-        // Second element is 2
-        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 2]);
-        assert_eq!(bytes, expected);
-    }
-
-    #[test]
-    fn test_hashable_blanket_impl() {
-        let num: u64 = 42;
-        let hash = num.hash();
-        // Just checking it doesn't panic and returns 32 bytes.
-        assert_eq!(hash.len(), 32);
+    fn reader_rejects_implausible_lengths() {
+        let bytes = u64::MAX.to_bytes();
+        assert_eq!(Reader::new(&bytes).len(1), Err(DecodeError::UnexpectedEof));
     }
 }

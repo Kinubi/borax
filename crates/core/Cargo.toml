@@ -1,15 +1,21 @@
 [package]
-name = "rp-core"
-version = "0.1.0"
-edition = "2024"
+name = "rust-proof-core"
+description = "Consensus rules for the rust-proof proof-of-stake chain: transactions, blocks, state transition and fork choice. no_std + alloc."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
 
 [dependencies]
-p256 = { version = "0.14.0", default-features = false, features = [
-    "ecdsa",
-    "sha256",
-    "serde",
-] }
-rand = "0.10.4"
-sha2 = "0.11.3"
-serde = { version = "1.0.229", features = ["derive", "alloc"] }
-serde_derive = "1.0.229"
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "sha256", "serde", "alloc"] }
+sha2 = { version = "0.11.3", default-features = false }
+serde = { workspace = true }
+
+[dev-dependencies]
+rand = { workspace = true }
+postcard = { workspace = true }

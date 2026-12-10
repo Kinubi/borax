@@ -1,508 +1,725 @@
-use crate::crypto::{
-    PUBLIC_KEY_SIZE, PublicKeyBytes, VerifyingKey, verifying_key_from_bytes, verifying_key_to_bytes,
-};
-use crate::errors::SlashError;
-use crate::models::slashing::SlashProof;
-use crate::models::transaction::{Transaction, TransactionData, UnstakeRequest};
-use crate::traits::{FromBytes, Hashable, ToBytes};
+//! The ledger: account balances, stake, and the active validator set.
+//!
+//! [`State`] is a plain value. Applying a block never mutates the parent
+//! state; it produces the next one. That makes forks cheap to reason about:
+//! every block has exactly one state, identified by its
+//! [`state_root`](State::state_root).
+
 use alloc::collections::BTreeMap;
-use alloc::vec;
 use alloc::vec::Vec;
 
-pub const EPOCH_LENGTH: u64 = 32; // Example: 32 slots per epoch
-pub const UNSTAKE_LOCK_EPOCHS: u64 = 2; // Example: unstaked funds unlock after 2 epochs
-/// The State represents the current balances and sequence numbers of all accounts.
-#[derive(Debug, Clone, Default)]
+use crate::crypto::{
+    Hash, PUBLIC_KEY_SIZE, PublicKeyBytes, VerifyingKey, tagged_hash, verifying_key_from_bytes,
+    verifying_key_to_bytes,
+};
+use crate::errors::{DecodeError, SlashError, TxError};
+use crate::genesis::ChainParams;
+use crate::merkle::merkle_root;
+use crate::models::transaction::{Transaction, TransactionData};
+use crate::traits::{FromBytes, Reader, ToBytes};
+
+/// Stake that has been withdrawn but is still locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnstakeRequest {
+    pub amount: u64,
+    /// First slot at which the amount returns to the balance.
+    pub unlock_slot: u64,
+}
+
+/// One account's entry in the ledger.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Account {
+    /// Spendable coins.
+    pub balance: u64,
+    /// Number of transactions this account has had applied. The next
+    /// transaction must carry this value as its sequence number.
+    pub nonce: u64,
+    /// Coins locked as validator stake.
+    pub stake: u64,
+    /// Withdrawals waiting out the unbonding period, oldest first.
+    pub unstaking: Vec<UnstakeRequest>,
+}
+
+impl Account {
+    fn is_empty(&self) -> bool {
+        self.balance == 0 && self.nonce == 0 && self.stake == 0 && self.unstaking.is_empty()
+    }
+}
+
+/// A member of the active validator set, with the stake it had when the
+/// current epoch began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Validator {
+    pub key: PublicKeyBytes,
+    pub stake: u64,
+}
+
+/// The complete ledger after some block.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
-    pub balances: BTreeMap<PublicKeyBytes, u64>,
-    pub nonces: BTreeMap<PublicKeyBytes, u64>,
-    pub stakes: BTreeMap<PublicKeyBytes, u64>,
-    pub unstaking: BTreeMap<PublicKeyBytes, Vec<UnstakeRequest>>,
+    /// Every account that holds anything or has ever sent a transaction.
+    pub accounts: BTreeMap<PublicKeyBytes, Account>,
+    /// The epoch of the most recently applied block.
+    pub epoch: u64,
+    /// Randomness for proposer selection during the current epoch.
+    pub epoch_seed: Hash,
+    /// Validators eligible to propose during the current epoch, sorted by
+    /// key. Stake changes take effect when the next epoch begins.
+    pub validators: Vec<Validator>,
 }
 
 impl State {
-    pub fn new() -> Self {
+    /// An empty ledger at epoch 0. Use [`Genesis::state`] to build the real
+    /// starting state.
+    ///
+    /// [`Genesis::state`]: crate::genesis::Genesis::state
+    pub fn new(epoch_seed: Hash) -> Self {
         Self {
-            balances: BTreeMap::new(),
-            nonces: BTreeMap::new(),
-            stakes: BTreeMap::new(),
-            unstaking: BTreeMap::new(),
+            accounts: BTreeMap::new(),
+            epoch: 0,
+            epoch_seed,
+            validators: Vec::new(),
         }
     }
 
-    /// Returns the balance of an account.
-    pub fn get_balance(&self, account: &VerifyingKey) -> u64 {
-        let key_array = verifying_key_to_bytes(account);
-        *self.balances.get(&key_array).unwrap_or(&0)
+    /// The account stored under `key`, or an empty account.
+    pub fn account(&self, key: &PublicKeyBytes) -> Account {
+        self.accounts.get(key).cloned().unwrap_or_default()
     }
 
-    /// Returns the next expected sequence number for an account.
-    pub fn get_nonce(&self, account: &VerifyingKey) -> u64 {
-        let key_array = verifying_key_to_bytes(account);
-        *self.nonces.get(&key_array).unwrap_or(&0)
+    pub fn balance(&self, key: &VerifyingKey) -> u64 {
+        self.accounts
+            .get(&verifying_key_to_bytes(key))
+            .map_or(0, |account| account.balance)
     }
 
-    /// Validates a transaction against the current state.
-    /// Returns true if the transaction is valid, false otherwise.
-    pub fn is_valid_tx(&self, tx: &Transaction) -> bool {
-        let tx_valid = tx.is_valid();
-        let sender_balance = self.get_balance(&tx.sender);
-        match &tx.data {
-            TransactionData::Transfer { amount, .. } => {
-                if sender_balance < *amount {
-                    return false;
-                }
-            }
-            TransactionData::Stake { amount } => {
-                if sender_balance < *amount {
-                    return false;
-                }
-            }
-            TransactionData::Unstake { amount } => {
-                let sender_key_array = verifying_key_to_bytes(&tx.sender);
-                let current_stake = *self.stakes.get(&sender_key_array).unwrap_or(&0);
-                if current_stake < *amount {
-                    return false;
-                }
-                // Additional checks for unlock_slot can be added here if needed
-            }
-            TransactionData::Slash { proof } => {
-                // Slash transactions should be validated separately, but we can check the proof here as well
-                if !proof.validate().is_ok() {
-                    return false;
-                }
-            }
-        }
-        let sender_nonce = self.get_nonce(&tx.sender);
-        if tx.sequence != sender_nonce {
-            return false;
-        }
-        tx_valid
+    pub fn nonce(&self, key: &VerifyingKey) -> u64 {
+        self.accounts
+            .get(&verifying_key_to_bytes(key))
+            .map_or(0, |account| account.nonce)
     }
 
-    /// Applies a transaction to the state, updating balances and nonces.
-    /// Assumes the transaction has already been validated.
-    pub fn apply_tx(&mut self, tx: &Transaction, current_slot: u64) {
-        let sender_key_array = verifying_key_to_bytes(&tx.sender);
-        match &tx.data {
-            TransactionData::Transfer { receiver, amount } => {
-                let receiver_key_array = verifying_key_to_bytes(receiver);
-                *self.balances.entry(sender_key_array).or_insert(0) -= *amount;
-                *self.balances.entry(receiver_key_array).or_insert(0) += *amount;
-                *self.nonces.entry(sender_key_array).or_insert(0) += 1;
-            }
-            TransactionData::Stake { amount } => {
-                *self.balances.entry(sender_key_array).or_insert(0) -= *amount;
-                *self.stakes.entry(sender_key_array).or_insert(0) += *amount;
-                *self.nonces.entry(sender_key_array).or_insert(0) += 1;
-            }
-            TransactionData::Unstake { amount } => {
-                *self.stakes.entry(sender_key_array).or_insert(0) -= *amount;
-                self.unstaking
-                    .entry(sender_key_array)
-                    .or_insert(vec![])
-                    .push(UnstakeRequest {
-                        amount: *amount,
-                        unlock_slot: current_slot + UNSTAKE_LOCK_EPOCHS * EPOCH_LENGTH, // Example: unlock after 2 epochs
-                    });
-                *self.nonces.entry(sender_key_array).or_insert(0) += 1;
-            }
-            TransactionData::Slash { proof } => {
-                // Slash transactions should be applied separately, but we can apply the slash here as well
-                let _ = self.apply_slash(proof.clone());
-                *self.nonces.entry(sender_key_array).or_insert(0) += 1;
-            }
-        }
+    pub fn stake(&self, key: &VerifyingKey) -> u64 {
+        self.accounts
+            .get(&verifying_key_to_bytes(key))
+            .map_or(0, |account| account.stake)
     }
 
-    pub fn get_expected_validator(&self, next_block_height: u64) -> Option<VerifyingKey> {
-        if self.stakes.is_empty() {
-            return None;
-        }
-
-        let valid_stakes = self
-            .stakes
+    /// Replaces the active validator set with every account currently staked
+    /// at or above the minimum.
+    ///
+    /// If nobody qualifies the previous set is kept, so a chain whose
+    /// validators all unstake keeps producing blocks instead of halting.
+    pub fn rotate_validators(&mut self, params: &ChainParams) {
+        let next: Vec<Validator> = self
+            .accounts
             .iter()
-            .filter_map(|(key_bytes, stake)| {
-                verifying_key_from_bytes(key_bytes)
-                    .ok()
-                    .map(|verifying_key| (*stake, verifying_key))
+            .filter(|(_, account)| account.stake > 0 && account.stake >= params.min_stake)
+            .map(|(key, account)| Validator {
+                key: *key,
+                stake: account.stake,
             })
-            .collect::<Vec<_>>();
+            .collect();
 
-        let total_stake: u64 = valid_stakes.iter().map(|(stake, _)| *stake).sum();
-        if total_stake == 0 {
+        if !next.is_empty() {
+            self.validators = next;
+        }
+    }
+
+    /// Housekeeping that happens before a block's transactions: starts a new
+    /// epoch if `slot` crosses an epoch boundary, and releases unbonded stake.
+    ///
+    /// `parent_hash` is the hash of the block being built on. It is mixed
+    /// into the new epoch's seed.
+    pub fn begin_block(&mut self, params: &ChainParams, slot: u64, parent_hash: &Hash) {
+        let epoch = params.epoch_of(slot);
+        if epoch > self.epoch {
+            self.epoch_seed = tagged_hash(
+                "rust-proof/epoch-seed",
+                &[&self.epoch_seed, parent_hash, &epoch.to_be_bytes()],
+            );
+            self.epoch = epoch;
+            self.rotate_validators(params);
+        }
+
+        for account in self.accounts.values_mut() {
+            if account.unstaking.is_empty() {
+                continue;
+            }
+            let mut released = 0u64;
+            account.unstaking.retain(|request| {
+                if request.unlock_slot <= slot {
+                    released = released.saturating_add(request.amount);
+                    false
+                } else {
+                    true
+                }
+            });
+            account.balance = account.balance.saturating_add(released);
+        }
+    }
+
+    /// The validator entitled to propose in `slot`, chosen with probability
+    /// proportional to stake. `None` if there are no validators.
+    ///
+    /// Call this on a state that has already had
+    /// [`begin_block`](Self::begin_block) run for `slot`.
+    pub fn proposer_for_slot(&self, slot: u64) -> Option<VerifyingKey> {
+        let total: u128 = self.validators.iter().map(|v| v.stake as u128).sum();
+        if total == 0 {
             return None;
         }
 
-        let winning_ticket = next_block_height % total_stake;
-        let mut cumulative_stake = 0;
-        for (stake, verifying_key) in valid_stakes {
-            cumulative_stake += stake;
-            if winning_ticket < cumulative_stake {
-                return Some(verifying_key);
+        let draw = tagged_hash(
+            "rust-proof/proposer",
+            &[&self.epoch_seed, &slot.to_be_bytes()],
+        );
+        let mut ticket_bytes = [0u8; 16];
+        ticket_bytes.copy_from_slice(&draw[..16]);
+        let ticket = u128::from_be_bytes(ticket_bytes) % total;
+
+        let mut cumulative = 0u128;
+        for validator in &self.validators {
+            cumulative += validator.stake as u128;
+            if ticket < cumulative {
+                return verifying_key_from_bytes(&validator.key).ok();
             }
         }
         None
     }
 
-    pub fn compute_state_root(&self) -> [u8; 32] {
-        let mut balances_vec: Vec<(PublicKeyBytes, u64)> =
-            self.balances.clone().into_iter().collect();
-        balances_vec.sort_by_key(|(k, _)| *k);
-        let mut hashes = balances_vec
-            .into_iter()
-            .map(|(k, v)| {
-                let mut data: Vec<u8> = Vec::new();
-                let mut key_array = [0u8; 32];
-                data.extend_from_slice(&k);
-                data.extend_from_slice(&v.to_bytes());
-                key_array.copy_from_slice(&data.hash());
-                key_array
-            })
-            .collect::<Vec<[u8; 32]>>();
-        while hashes.len() > 1 {
-            let mut next_level: Vec<[u8; 32]> = Vec::new();
-            for i in (0..hashes.len()).step_by(2) {
-                let left = hashes[i];
-                let right = if i + 1 < hashes.len() {
-                    hashes[i + 1]
-                } else {
-                    left
-                };
-                let mut combined = Vec::new();
-                combined.extend_from_slice(&left);
-                combined.extend_from_slice(&right);
-                let mut hash_array = [0u8; 32];
-                hash_array.copy_from_slice(&combined.hash());
-                next_level.push(hash_array);
-            }
-            hashes = next_level;
+    /// Checks whether `transaction` could be included in some future block:
+    /// valid signature, enough funds, and a sequence number that is not
+    /// already used. Unlike [`apply_transaction`](Self::apply_transaction)
+    /// this accepts sequence numbers ahead of the current nonce, which is
+    /// what a transaction pool wants.
+    pub fn check_transaction(
+        &self,
+        params: &ChainParams,
+        transaction: &Transaction,
+    ) -> Result<(), TxError> {
+        transaction.verify_signature(params.chain_id)?;
+
+        let sender = self.account(&transaction.sender_bytes());
+        if transaction.sequence < sender.nonce {
+            return Err(TxError::BadSequence {
+                expected: sender.nonce,
+                found: transaction.sequence,
+            });
         }
-        hashes.last().cloned().unwrap_or([0u8; 32]) // Placeholder: In a real implementation, this would be a Merkle root of the state.
+
+        let required = transaction.required_balance().ok_or(TxError::Overflow)?;
+        if sender.balance < required {
+            return Err(TxError::InsufficientBalance);
+        }
+
+        if let TransactionData::Slash { proof } = &transaction.data {
+            proof.validate()?;
+        }
+        Ok(())
     }
 
-    pub fn apply_slash(&mut self, proof: SlashProof) -> Result<(), SlashError> {
-        let _ = proof.validate()?;
+    /// Applies `transaction`, paying its fee to `proposer`.
+    ///
+    /// Either the whole transaction applies or the state is left untouched.
+    pub fn apply_transaction(
+        &mut self,
+        params: &ChainParams,
+        transaction: &Transaction,
+        slot: u64,
+        proposer: &PublicKeyBytes,
+    ) -> Result<(), TxError> {
+        transaction.verify_signature(params.chain_id)?;
 
-        let validator_key_array = verifying_key_to_bytes(&proof.validator);
-        self.stakes.remove(&validator_key_array);
-        self.unstaking.remove(&validator_key_array);
+        // Changes are staged here and committed only if every step succeeds.
+        let mut staged = Staged {
+            state: self,
+            accounts: BTreeMap::new(),
+        };
+        let mut slashed = None;
+        let sender_key = transaction.sender_bytes();
+
+        {
+            let sender = staged.account(&sender_key);
+            if transaction.sequence != sender.nonce {
+                return Err(TxError::BadSequence {
+                    expected: sender.nonce,
+                    found: transaction.sequence,
+                });
+            }
+            let required = transaction.required_balance().ok_or(TxError::Overflow)?;
+            if sender.balance < required {
+                return Err(TxError::InsufficientBalance);
+            }
+            sender.balance -= transaction.fee;
+            sender.nonce = sender.nonce.checked_add(1).ok_or(TxError::Overflow)?;
+        }
+
+        match &transaction.data {
+            TransactionData::Transfer { receiver, amount } => {
+                if *amount == 0 {
+                    return Err(TxError::ZeroAmount);
+                }
+                staged.account(&sender_key).balance -= *amount;
+                let receiver = staged.account(&verifying_key_to_bytes(receiver));
+                receiver.balance = receiver
+                    .balance
+                    .checked_add(*amount)
+                    .ok_or(TxError::Overflow)?;
+            }
+            TransactionData::Stake { amount } => {
+                if *amount == 0 {
+                    return Err(TxError::ZeroAmount);
+                }
+                let sender = staged.account(&sender_key);
+                sender.balance -= *amount;
+                sender.stake = sender.stake.checked_add(*amount).ok_or(TxError::Overflow)?;
+                if sender.stake < params.min_stake {
+                    return Err(TxError::BelowMinimumStake);
+                }
+            }
+            TransactionData::Unstake { amount } => {
+                if *amount == 0 {
+                    return Err(TxError::ZeroAmount);
+                }
+                let sender = staged.account(&sender_key);
+                if sender.stake < *amount {
+                    return Err(TxError::InsufficientStake);
+                }
+                sender.stake -= *amount;
+                let lock_slots = params
+                    .unstake_lock_epochs
+                    .saturating_mul(params.epoch_length);
+                sender.unstaking.push(UnstakeRequest {
+                    amount: *amount,
+                    unlock_slot: slot.saturating_add(lock_slots),
+                });
+            }
+            TransactionData::Slash { proof } => {
+                proof.validate()?;
+                let offender_key = verifying_key_to_bytes(proof.offender());
+                let offender = staged.account(&offender_key);
+                if offender.stake == 0 && offender.unstaking.is_empty() {
+                    return Err(SlashError::NothingAtStake.into());
+                }
+                // The stake is destroyed, not redistributed.
+                offender.stake = 0;
+                offender.unstaking.clear();
+                slashed = Some(offender_key);
+            }
+        }
+
+        let proposer = staged.account(proposer);
+        proposer.balance = proposer
+            .balance
+            .checked_add(transaction.fee)
+            .ok_or(TxError::Overflow)?;
+
+        let accounts = staged.accounts;
+        for (key, account) in accounts {
+            if account.is_empty() {
+                self.accounts.remove(&key);
+            } else {
+                self.accounts.insert(key, account);
+            }
+        }
+        if let Some(offender) = slashed {
+            self.validators.retain(|validator| validator.key != offender);
+        }
         Ok(())
+    }
+
+    /// Housekeeping after a block's transactions: mints the block reward.
+    pub fn end_block(&mut self, params: &ChainParams, proposer: &PublicKeyBytes) {
+        if params.block_reward == 0 {
+            return;
+        }
+        let account = self.accounts.entry(*proposer).or_default();
+        account.balance = account.balance.saturating_add(params.block_reward);
+    }
+
+    /// Commitment to the entire state.
+    ///
+    /// Accounts are committed through a Merkle tree keyed by public key; the
+    /// epoch, seed and validator set are hashed alongside its root. Two
+    /// states have the same root only if every field is identical.
+    pub fn state_root(&self) -> Hash {
+        let leaves: Vec<Hash> = self
+            .accounts
+            .iter()
+            .map(|(key, account)| tagged_hash("rust-proof/account", &[key, &account.to_bytes()]))
+            .collect();
+        let accounts_root = merkle_root(&leaves);
+
+        let mut consensus = Vec::new();
+        self.write_consensus_fields(&mut consensus);
+        tagged_hash("rust-proof/state", &[&accounts_root, &consensus])
+    }
+
+    fn write_consensus_fields(&self, out: &mut Vec<u8>) {
+        self.epoch.write_bytes(out);
+        self.epoch_seed.write_bytes(out);
+        (self.validators.len() as u64).write_bytes(out);
+        for validator in &self.validators {
+            out.extend_from_slice(&validator.key);
+            validator.stake.write_bytes(out);
+        }
     }
 }
 
-impl ToBytes for State {
-    fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
+struct Staged<'a> {
+    state: &'a State,
+    accounts: BTreeMap<PublicKeyBytes, Account>,
+}
 
-        // Helper to write a map of public key bytes -> u64
-        let write_u64_map = |map: &BTreeMap<PublicKeyBytes, u64>, out: &mut Vec<u8>| {
-            out.extend_from_slice(&(map.len() as u64).to_be_bytes());
-            for (k, v) in map {
-                out.extend_from_slice(k);
-                out.extend_from_slice(&v.to_be_bytes());
-            }
-        };
+impl Staged<'_> {
+    fn account(&mut self, key: &PublicKeyBytes) -> &mut Account {
+        let state = self.state;
+        self.accounts
+            .entry(*key)
+            .or_insert_with(|| state.account(key))
+    }
+}
 
-        write_u64_map(&self.balances, &mut bytes);
-        write_u64_map(&self.nonces, &mut bytes);
-        write_u64_map(&self.stakes, &mut bytes);
-
-        // Write unstaking map
-        bytes.extend_from_slice(&(self.unstaking.len() as u64).to_be_bytes());
-        for (account, requests) in &self.unstaking {
-            bytes.extend_from_slice(account);
-            bytes.extend_from_slice(&(requests.len() as u64).to_be_bytes());
-            for req in requests {
-                bytes.extend_from_slice(&req.amount.to_be_bytes());
-                bytes.extend_from_slice(&req.unlock_slot.to_be_bytes());
-            }
+impl ToBytes for Account {
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        self.balance.write_bytes(out);
+        self.nonce.write_bytes(out);
+        self.stake.write_bytes(out);
+        (self.unstaking.len() as u64).write_bytes(out);
+        for request in &self.unstaking {
+            request.amount.write_bytes(out);
+            request.unlock_slot.write_bytes(out);
         }
+    }
+}
 
-        bytes
+/// The snapshot encoding used to persist a state.
+impl ToBytes for State {
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        self.write_consensus_fields(out);
+        (self.accounts.len() as u64).write_bytes(out);
+        for (key, account) in &self.accounts {
+            out.extend_from_slice(key);
+            account.write_bytes(out);
+        }
     }
 }
 
 impl FromBytes for State {
-    fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
-        let mut state = State::new();
-        let mut i = 0;
+    fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
 
-        fn read_u64(bytes: &[u8], i: &mut usize) -> Result<u64, &'static str> {
-            if *i + 8 > bytes.len() {
-                return Err("Unexpected EOF reading u64");
-            }
-            let val = u64::from_be_bytes(bytes[*i..*i + 8].try_into().unwrap());
-            *i += 8;
-            Ok(val)
+        let epoch = reader.u64()?;
+        let epoch_seed = reader.array()?;
+
+        let validator_count = reader.len(PUBLIC_KEY_SIZE + 8)?;
+        let mut validators = Vec::with_capacity(validator_count);
+        for _ in 0..validator_count {
+            let key: PublicKeyBytes = reader.array()?;
+            verifying_key_from_bytes(&key).map_err(|_| DecodeError::InvalidValue)?;
+            validators.push(Validator {
+                key,
+                stake: reader.u64()?,
+            });
         }
 
-        fn read_key(bytes: &[u8], i: &mut usize) -> Result<PublicKeyBytes, &'static str> {
-            if *i + PUBLIC_KEY_SIZE > bytes.len() {
-                return Err("Unexpected EOF reading key");
-            }
-            let mut key = [0u8; PUBLIC_KEY_SIZE];
-            key.copy_from_slice(&bytes[*i..*i + PUBLIC_KEY_SIZE]);
-            *i += PUBLIC_KEY_SIZE;
-            Ok(key)
-        }
-
-        fn read_u64_map(
-            bytes: &[u8],
-            i: &mut usize,
-            map: &mut BTreeMap<PublicKeyBytes, u64>,
-        ) -> Result<(), &'static str> {
-            let len = read_u64(bytes, i)?;
-            for _ in 0..len {
-                let k = read_key(bytes, i)?;
-                let v = read_u64(bytes, i)?;
-                map.insert(k, v);
-            }
-            Ok(())
-        }
-
-        read_u64_map(bytes, &mut i, &mut state.balances)?;
-        read_u64_map(bytes, &mut i, &mut state.nonces)?;
-        read_u64_map(bytes, &mut i, &mut state.stakes)?;
-
-        let unstaking_len = read_u64(bytes, &mut i)?;
-        for _ in 0..unstaking_len {
-            let k = read_key(bytes, &mut i)?;
-            let req_len = read_u64(bytes, &mut i)?;
-            let mut requests = Vec::with_capacity(req_len as usize);
-            for _ in 0..req_len {
-                let amount = read_u64(bytes, &mut i)?;
-                let unlock_slot = read_u64(bytes, &mut i)?;
-                requests.push(UnstakeRequest {
-                    amount,
-                    unlock_slot,
+        let account_count = reader.len(PUBLIC_KEY_SIZE + 32)?;
+        let mut accounts = BTreeMap::new();
+        for _ in 0..account_count {
+            let key: PublicKeyBytes = reader.array()?;
+            let balance = reader.u64()?;
+            let nonce = reader.u64()?;
+            let stake = reader.u64()?;
+            let request_count = reader.len(16)?;
+            let mut unstaking = Vec::with_capacity(request_count);
+            for _ in 0..request_count {
+                unstaking.push(UnstakeRequest {
+                    amount: reader.u64()?,
+                    unlock_slot: reader.u64()?,
                 });
             }
-            state.unstaking.insert(k, requests);
+            accounts.insert(
+                key,
+                Account {
+                    balance,
+                    nonce,
+                    stake,
+                    unstaking,
+                },
+            );
         }
+        reader.finish()?;
 
-        Ok(state)
+        Ok(Self {
+            accounts,
+            epoch,
+            epoch_seed,
+            validators,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{Signer, SigningKey, verifying_key_to_bytes};
-    use crate::traits::Hashable;
+    use crate::crypto::{Identity, SoftwareIdentity};
+    use crate::genesis::Genesis;
+    use crate::models::block::{BlockHeader, SignedHeader};
+    use crate::models::slashing::SlashProof;
 
-    // Helper to create a signed transaction
-    fn create_tx(
-        sender: &SigningKey,
-        receiver: &VerifyingKey,
-        amount: u64,
+    const PROPOSER: PublicKeyBytes = [2u8; PUBLIC_KEY_SIZE];
+
+    fn identity(seed: u8) -> SoftwareIdentity {
+        SoftwareIdentity::from_bytes(&[seed; 32]).unwrap()
+    }
+
+    fn setup() -> (ChainParams, State, SoftwareIdentity) {
+        let genesis = Genesis::development();
+        let validator = SoftwareIdentity::new(Genesis::development_signing_key());
+        (genesis.params.clone(), genesis.state(), validator)
+    }
+
+    fn sign(
+        params: &ChainParams,
+        sender: &SoftwareIdentity,
+        data: TransactionData,
         sequence: u64,
+        fee: u64,
     ) -> Transaction {
-        let mut tx = Transaction {
-            sender: sender.verifying_key().clone(),
-            data: TransactionData::Transfer {
-                receiver: receiver.clone(),
-                amount,
-            },
-            sequence,
-            fee: 10,
-            signature: None,
-        };
-        let hash = tx.hash();
-        tx.signature = Some(sender.sign(&hash[..]));
-        tx
+        Transaction::sign(sender, params.chain_id, data, sequence, fee).unwrap()
     }
 
-    #[test]
-    fn test_initial_state() {
-        let state = State::new();
-        let mut csprng = rand::rng();
-        let keypair = SigningKey::random(&mut csprng);
-
-        assert_eq!(state.get_balance(keypair.verifying_key()), 0);
-        assert_eq!(state.get_nonce(keypair.verifying_key()), 0);
-    }
-
-    #[test]
-    fn test_apply_valid_transaction() {
-        let mut csprng = rand::rng();
-        let sender_keypair = SigningKey::random(&mut csprng);
-        let receiver_keypair = SigningKey::random(&mut csprng);
-
-        let mut state = State::new();
-
-        // Give sender some initial balance (Uncomment after adding `balances` field)
-        state
-            .balances
-            .insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 100);
-
-        let tx = create_tx(&sender_keypair, receiver_keypair.verifying_key(), 50, 0);
-
-        assert!(state.is_valid_tx(&tx));
-        let current_slot = 1; // Example current slot
-        state.apply_tx(&tx, current_slot);
-        assert_eq!(state.get_balance(sender_keypair.verifying_key()), 50);
-        assert_eq!(state.get_balance(receiver_keypair.verifying_key()), 50);
-        assert_eq!(state.get_nonce(sender_keypair.verifying_key()), 1);
-    }
-
-    #[test]
-    fn test_insufficient_funds() {
-        let mut csprng = rand::rng();
-        let sender_keypair = SigningKey::random(&mut csprng);
-        let receiver_keypair = SigningKey::random(&mut csprng);
-
-        let mut state = State::new();
-
-        // Give sender ONLY 10 coins
-        state
-            .balances
-            .insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 10);
-
-        // Try to send 50
-        let tx = create_tx(&sender_keypair, receiver_keypair.verifying_key(), 50, 0);
-
-        // Uncomment after implementing is_valid_tx
-        assert!(
-            !state.is_valid_tx(&tx),
-            "Transaction should be invalid due to insufficient funds"
-        );
-    }
-
-    #[test]
-    fn test_invalid_nonce() {
-        let mut csprng = rand::rng();
-        let sender_keypair = SigningKey::random(&mut csprng);
-        let receiver_keypair = SigningKey::random(&mut csprng);
-
-        let mut state = State::new();
-        state
-            .balances
-            .insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 100);
-
-        // Create tx with sequence 1, but expected nonce is 0
-        let tx = create_tx(&sender_keypair, receiver_keypair.verifying_key(), 50, 1);
-
-        // Uncomment after implementing is_valid_tx
-        assert!(
-            !state.is_valid_tx(&tx),
-            "Transaction should be invalid due to wrong nonce"
-        );
-    }
-
-    #[test]
-    fn test_invalid_signature() {
-        let mut csprng = rand::rng();
-        let sender_keypair = SigningKey::random(&mut csprng);
-        let receiver_keypair = SigningKey::random(&mut csprng);
-
-        let mut state = State::new();
-        state
-            .balances
-            .insert(verifying_key_to_bytes(sender_keypair.verifying_key()), 100);
-
-        let mut tx = create_tx(&sender_keypair, receiver_keypair.verifying_key(), 50, 0);
-
-        // Tamper with the transaction amount AFTER it was signed
-        if let TransactionData::Transfer { amount, .. } = &mut tx.data {
-            *amount = 100;
+    fn transfer_to(receiver: &SoftwareIdentity, amount: u64) -> TransactionData {
+        TransactionData::Transfer {
+            receiver: receiver.verifying_key(),
+            amount,
         }
-
-        // Uncomment after implementing is_valid_tx
-        assert!(
-            !state.is_valid_tx(&tx),
-            "Transaction should be invalid due to tampered data/bad signature"
-        );
     }
 
     #[test]
-    fn test_validator_selection() {
-        let mut csprng = rand::rng();
-        let val1 = SigningKey::random(&mut csprng);
-        let val2 = SigningKey::random(&mut csprng);
-        let val3 = SigningKey::random(&mut csprng);
+    fn transfer_moves_amount_and_pays_fee_to_proposer() {
+        let (params, mut state, sender) = setup();
+        let receiver = identity(10);
+        let before = state.balance(&sender.verifying_key());
 
-        let mut state = State::new();
+        let tx = sign(&params, &sender, transfer_to(&receiver, 500), 0, 7);
+        state.apply_transaction(&params, &tx, 1, &PROPOSER).unwrap();
 
-        // No validators yet
-        assert!(state.get_expected_validator(1).is_none());
-
-        // Add stakes
-        state
-            .stakes
-            .insert(verifying_key_to_bytes(val1.verifying_key()), 100);
-        state
-            .stakes
-            .insert(verifying_key_to_bytes(val2.verifying_key()), 200);
-        state
-            .stakes
-            .insert(verifying_key_to_bytes(val3.verifying_key()), 300);
-
-        // Total stake is 600.
-        // Because HashMap iteration order is random, we can't easily assert *which* specific
-        // validator wins a specific block height unless we sort the keys in `get_expected_validator`.
-        // But we CAN assert that it always returns *some* valid validator.
-
-        let winner_block_1 = state.get_expected_validator(1).unwrap();
-        assert!(
-            winner_block_1 == val1.verifying_key().clone()
-                || winner_block_1 == val2.verifying_key().clone()
-                || winner_block_1 == val3.verifying_key().clone()
-        );
-
-        // If you implemented the sorting logic in `get_expected_validator` (as hinted in Chapter 4),
-        // you can write deterministic assertions here! For example, if sorted by bytes:
-        // let mut keys = vec![val1.verifying_key().to_bytes(), val2.verifying_key().to_bytes(), val3.verifying_key().to_bytes()];
-        // keys.sort();
-        // ... then you can calculate exactly who should win block 1, 2, 3, etc.
+        assert_eq!(state.balance(&sender.verifying_key()), before - 507);
+        assert_eq!(state.balance(&receiver.verifying_key()), 500);
+        assert_eq!(state.account(&PROPOSER).balance, 7);
+        assert_eq!(state.nonce(&sender.verifying_key()), 1);
     }
 
     #[test]
-    fn test_validator_selection_skips_invalid_restored_keys() {
-        let mut csprng = rand::rng();
-        let valid_validator = SigningKey::random(&mut csprng);
+    fn fee_is_part_of_the_balance_check() {
+        let (params, mut state, sender) = setup();
+        let poor = identity(11);
+        let fund = sign(&params, &sender, transfer_to(&poor, 100), 0, 0);
+        state.apply_transaction(&params, &fund, 1, &PROPOSER).unwrap();
 
-        let mut state = State::new();
-        state.stakes.insert([0u8; PUBLIC_KEY_SIZE], 10);
-        state
-            .stakes
-            .insert(verifying_key_to_bytes(valid_validator.verifying_key()), 20);
-
-        let restored_state = State::from_bytes(&state.to_bytes()).unwrap();
-        let expected_validator = restored_state.get_expected_validator(1).unwrap();
-
-        assert_eq!(expected_validator, valid_validator.verifying_key().clone());
-    }
-
-    #[test]
-    fn test_compute_state_root() {
-        let mut state = State::new();
-        let root1 = state.compute_state_root();
-
-        let mut csprng = rand::rng();
-        let key1 = verifying_key_to_bytes(SigningKey::random(&mut csprng).verifying_key());
-        let key2 = verifying_key_to_bytes(SigningKey::random(&mut csprng).verifying_key());
-
-        state.balances.insert(key1, 100);
-        let root2 = state.compute_state_root();
-
-        // This will fail until you finish implementing compute_state_root!
-        assert_ne!(root1, root2, "State root should change when state changes");
-
-        state.balances.insert(key2, 200);
-        let root3 = state.compute_state_root();
-        assert_ne!(root2, root3, "State root should change when state changes");
-
-        // Determinism check: insertion order shouldn't matter
-        let mut state_clone = State::new();
-        state_clone.balances.insert(key2, 200);
-        state_clone.balances.insert(key1, 100);
-        let root4 = state_clone.compute_state_root();
-
+        let tx = sign(&params, &poor, transfer_to(&sender, 100), 0, 1);
         assert_eq!(
-            root3, root4,
-            "State root should be deterministic regardless of insertion order"
+            state.apply_transaction(&params, &tx, 1, &PROPOSER),
+            Err(TxError::InsufficientBalance)
         );
+        assert_eq!(state.check_transaction(&params, &tx), Err(TxError::InsufficientBalance));
+    }
+
+    #[test]
+    fn failed_transaction_leaves_state_untouched() {
+        let (params, mut state, sender) = setup();
+        let before = state.clone();
+
+        let wrong_sequence = sign(&params, &sender, transfer_to(&identity(10), 5), 3, 1);
+        assert_eq!(
+            state.apply_transaction(&params, &wrong_sequence, 1, &PROPOSER),
+            Err(TxError::BadSequence {
+                expected: 0,
+                found: 3
+            })
+        );
+        // A pool accepts a future sequence number; a block does not.
+        assert_eq!(state.check_transaction(&params, &wrong_sequence), Ok(()));
+
+        let too_small_stake = sign(&params, &identity(12), TransactionData::Stake { amount: 1 }, 0, 0);
+        assert!(state.apply_transaction(&params, &too_small_stake, 1, &PROPOSER).is_err());
+
+        let zero = sign(&params, &sender, transfer_to(&identity(10), 0), 0, 1);
+        assert_eq!(
+            state.apply_transaction(&params, &zero, 1, &PROPOSER),
+            Err(TxError::ZeroAmount)
+        );
+
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn wrong_chain_signature_is_rejected() {
+        let (params, mut state, sender) = setup();
+        let tx = Transaction::sign(
+            &sender,
+            params.chain_id + 1,
+            transfer_to(&identity(10), 5),
+            0,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            state.apply_transaction(&params, &tx, 1, &PROPOSER),
+            Err(TxError::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn stake_joins_validator_set_at_next_epoch() {
+        let (params, mut state, sender) = setup();
+        let newcomer = identity(13);
+        let fund = sign(&params, &sender, transfer_to(&newcomer, 50_000), 0, 0);
+        state.apply_transaction(&params, &fund, 1, &PROPOSER).unwrap();
+
+        let stake = sign(&params, &newcomer, TransactionData::Stake { amount: 40_000 }, 0, 0);
+        state.apply_transaction(&params, &stake, 1, &PROPOSER).unwrap();
+        assert_eq!(state.stake(&newcomer.verifying_key()), 40_000);
+        assert_eq!(state.validators.len(), 1, "set is fixed within an epoch");
+
+        let seed_before = state.epoch_seed;
+        state.begin_block(&params, params.epoch_length, &[9u8; 32]);
+        assert_eq!(state.epoch, 1);
+        assert_eq!(state.validators.len(), 2);
+        assert_ne!(state.epoch_seed, seed_before);
+    }
+
+    #[test]
+    fn unstake_unlocks_after_the_lock_period() {
+        let (params, mut state, validator) = setup();
+        let key = validator.verifying_key();
+        let balance_before = state.balance(&key);
+
+        let unstake = sign(&params, &validator, TransactionData::Unstake { amount: 1_000 }, 0, 0);
+        state.apply_transaction(&params, &unstake, 5, &PROPOSER).unwrap();
+        assert_eq!(state.stake(&key), 99_000);
+        assert_eq!(state.balance(&key), balance_before);
+
+        let unlock_slot = 5 + params.unstake_lock_epochs * params.epoch_length;
+        state.begin_block(&params, unlock_slot - 1, &[0u8; 32]);
+        assert_eq!(state.balance(&key), balance_before);
+
+        state.begin_block(&params, unlock_slot, &[0u8; 32]);
+        assert_eq!(state.balance(&key), balance_before + 1_000);
+        assert!(state.account(&verifying_key_to_bytes(&key)).unstaking.is_empty());
+    }
+
+    #[test]
+    fn slash_destroys_stake_and_removes_validator() {
+        let (params, mut state, validator) = setup();
+        let reporter = identity(14);
+
+        let signed = |state_root: [u8; 32]| {
+            let header = BlockHeader {
+                height: 1,
+                slot: 9,
+                previous_hash: [0; 32],
+                validator: validator.verifying_key(),
+                body_root: [0; 32],
+                state_root,
+            };
+            let signature = validator.sign(&header.hash()).unwrap();
+            SignedHeader { header, signature }
+        };
+        let proof = SlashProof {
+            first: signed([1; 32]),
+            second: signed([2; 32]),
+        };
+
+        let slash = sign(&params, &reporter, TransactionData::Slash { proof: proof.clone() }, 0, 0);
+        state.apply_transaction(&params, &slash, 10, &PROPOSER).unwrap();
+
+        assert_eq!(state.stake(&validator.verifying_key()), 0);
+        assert!(state.validators.is_empty());
+        assert_eq!(state.proposer_for_slot(11), None);
+
+        // The same evidence cannot be used twice.
+        let again = sign(&params, &reporter, TransactionData::Slash { proof }, 1, 0);
+        assert_eq!(
+            state.apply_transaction(&params, &again, 10, &PROPOSER),
+            Err(TxError::Slash(SlashError::NothingAtStake))
+        );
+    }
+
+    #[test]
+    fn proposer_selection_is_stake_weighted_and_deterministic() {
+        let (_, mut state, _) = setup();
+        let small = identity(20);
+        let large = identity(21);
+        state.validators = alloc::vec![
+            Validator {
+                key: small.public_key_bytes(),
+                stake: 1,
+            },
+            Validator {
+                key: large.public_key_bytes(),
+                stake: 99,
+            },
+        ];
+
+        let mut large_wins = 0;
+        for slot in 0..400 {
+            let proposer = state.proposer_for_slot(slot).unwrap();
+            assert_eq!(state.proposer_for_slot(slot), Some(proposer));
+            if proposer == large.verifying_key() {
+                large_wins += 1;
+            }
+        }
+        assert!(large_wins > 360, "large validator won {large_wins} of 400 slots");
+        assert!(large_wins < 400, "small validator should win occasionally");
+    }
+
+    #[test]
+    fn state_root_covers_every_field() {
+        let (_, state, _) = setup();
+        let root = state.state_root();
+        let key = *state.accounts.keys().next().unwrap();
+
+        let mut changed = state.clone();
+        changed.accounts.get_mut(&key).unwrap().nonce += 1;
+        assert_ne!(changed.state_root(), root);
+
+        let mut changed = state.clone();
+        changed.accounts.get_mut(&key).unwrap().stake += 1;
+        assert_ne!(changed.state_root(), root);
+
+        let mut changed = state.clone();
+        changed.accounts.get_mut(&key).unwrap().unstaking.push(UnstakeRequest {
+            amount: 1,
+            unlock_slot: 1,
+        });
+        assert_ne!(changed.state_root(), root);
+
+        let mut changed = state.clone();
+        changed.epoch += 1;
+        assert_ne!(changed.state_root(), root);
+
+        let mut changed = state.clone();
+        changed.validators[0].stake += 1;
+        assert_ne!(changed.state_root(), root);
+    }
+
+    #[test]
+    fn snapshot_round_trip() {
+        let (params, mut state, validator) = setup();
+        let unstake = sign(&params, &validator, TransactionData::Unstake { amount: 5 }, 0, 0);
+        state.apply_transaction(&params, &unstake, 1, &PROPOSER).unwrap();
+
+        let bytes = state.to_bytes();
+        let restored = State::from_bytes(&bytes).unwrap();
+        assert_eq!(restored, state);
+        assert_eq!(restored.state_root(), state.state_root());
+
+        assert!(State::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        let mut trailing = bytes;
+        trailing.push(0);
+        assert_eq!(State::from_bytes(&trailing), Err(DecodeError::TrailingBytes));
     }
 }

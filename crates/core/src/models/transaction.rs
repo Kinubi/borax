@@ -1,148 +1,209 @@
-use crate::crypto::{Signature, Verifier, VerifyingKey};
-use crate::models::slashing::SlashProof;
-use crate::traits::{Hashable, ToBytes};
+//! Transactions.
+
 use alloc::vec::Vec;
-use core::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 
-/// A transaction represents a transfer of value from one account to another.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Transaction {
-    /// The public key of the sender.
-    #[serde(with = "crate::crypto::serde_verifying_key")]
-    pub sender: VerifyingKey,
-    /// The public key of the receiver.
-    pub data: TransactionData,
-    /// A unique number to prevent replay attacks (like a nonce).
-    pub sequence: u64,
-    /// The fee paid to the validator for including this transaction.
-    pub fee: u64,
-    /// The cryptographic signature proving the sender authorized this transaction.
-    pub signature: Option<Signature>,
-}
+use crate::crypto::{
+    Hash, Identity, PublicKeyBytes, Signature, Verifier, VerifyingKey, tagged_hash,
+    verifying_key_to_bytes,
+};
+use crate::errors::{CryptoError, TxError};
+use crate::models::slashing::SlashProof;
+use crate::traits::ToBytes;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What a transaction does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransactionData {
+    /// Move `amount` from the sender to `receiver`.
     Transfer {
         #[serde(with = "crate::crypto::serde_verifying_key")]
         receiver: VerifyingKey,
         amount: u64,
     },
-    Stake {
-        amount: u64,
-    },
-    Unstake {
-        amount: u64,
-    },
-    Slash {
-        proof: SlashProof,
-    },
+    /// Lock `amount` of the sender's balance as validator stake. The stake
+    /// starts counting towards proposer selection at the next epoch.
+    Stake { amount: u64 },
+    /// Start withdrawing `amount` of stake. It stops counting at the next
+    /// epoch and returns to the balance after the unbonding period.
+    Unstake { amount: u64 },
+    /// Report a validator that signed two different blocks for one slot.
+    /// The offender's stake and unbonding funds are destroyed.
+    Slash { proof: SlashProof },
 }
 
-#[derive(Debug, Clone)]
-pub struct UnstakeRequest {
-    pub amount: u64,
-    pub unlock_slot: u64,
-}
-
-impl ToBytes for Transaction {
-    fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&self.sender.to_bytes());
-        match &self.data {
-            TransactionData::Transfer { receiver, amount } => {
-                bytes.extend_from_slice(&[0u8]); // 0 for Transfer
-                bytes.extend_from_slice(&receiver.to_bytes());
-                bytes.extend_from_slice(&amount.to_be_bytes());
-            }
-            TransactionData::Stake { amount } => {
-                bytes.extend_from_slice(&[1u8]); // 1 for Stake
-                bytes.extend_from_slice(&amount.to_be_bytes());
-            }
-            TransactionData::Unstake { amount } => {
-                bytes.extend_from_slice(&[2u8]); // 2 for Unstake
-                bytes.extend_from_slice(&amount.to_be_bytes());
-            }
-            TransactionData::Slash { proof } => {
-                bytes.extend_from_slice(&[3u8]); // 3 for Slash
-                bytes.extend_from_slice(&proof.to_bytes());
-            }
-        }
-        bytes.extend_from_slice(&self.sequence.to_be_bytes());
-        bytes.extend_from_slice(&self.fee.to_be_bytes());
-        bytes
-    }
+/// A signed instruction from one account.
+///
+/// Build one with [`Transaction::sign`]. The signature covers the chain id,
+/// so a transaction signed for one network is invalid on every other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transaction {
+    /// The account paying for and authorising this transaction.
+    #[serde(with = "crate::crypto::serde_verifying_key")]
+    pub sender: VerifyingKey,
+    pub data: TransactionData,
+    /// Must equal the sender's current nonce. Prevents replay and fixes the
+    /// order of a sender's transactions.
+    pub sequence: u64,
+    /// Paid to the proposer of the block that includes the transaction.
+    pub fee: u64,
+    pub signature: Signature,
 }
 
 impl Transaction {
-    /// Verifies that the transaction signature is valid.
-    pub fn is_valid(&self) -> bool {
-        if let Some(signature) = &self.signature {
-            let hash = self.hash();
-            self.sender.verify(&hash[..], signature).is_ok()
-        } else {
-            return false;
-        }
+    /// Builds and signs a transaction for the chain identified by `chain_id`.
+    pub fn sign(
+        identity: &dyn Identity,
+        chain_id: u64,
+        data: TransactionData,
+        sequence: u64,
+        fee: u64,
+    ) -> Result<Self, CryptoError> {
+        let sender = identity.verifying_key();
+        let digest = signing_hash(chain_id, &sender, &data, sequence, fee);
+        let signature = identity.sign(&digest)?;
+        Ok(Self {
+            sender,
+            data,
+            sequence,
+            fee,
+            signature,
+        })
     }
-}
 
-impl PartialEq for Transaction {
-    fn eq(&self, other: &Self) -> bool {
-        self.hash() == other.hash()
+    pub fn sender_bytes(&self) -> PublicKeyBytes {
+        verifying_key_to_bytes(&self.sender)
     }
-}
 
-impl Eq for Transaction {}
-
-impl PartialOrd for Transaction {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+    /// Identifier of the transaction. It does not cover the signature, so it
+    /// is stable even though ECDSA signatures are malleable.
+    pub fn id(&self) -> Hash {
+        tagged_hash("rust-proof/tx-id", &[&self.to_bytes()])
     }
-}
 
-impl Ord for Transaction {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Compare fees (descending)
-        match self.fee.cmp(&other.fee).reverse() {
-            Ordering::Equal => {
-                // If fees are equal, compare hashes (ascending)
-                self.hash().cmp(&other.hash())
+    /// Hash of the transaction including its signature. Blocks commit to
+    /// this, so a block's body cannot be altered without changing its header.
+    pub fn witness_hash(&self) -> Hash {
+        tagged_hash(
+            "rust-proof/tx-witness",
+            &[&self.to_bytes(), &self.signature.to_bytes()],
+        )
+    }
+
+    pub fn verify_signature(&self, chain_id: u64) -> Result<(), TxError> {
+        let digest = signing_hash(chain_id, &self.sender, &self.data, self.sequence, self.fee);
+        self.sender
+            .verify(&digest, &self.signature)
+            .map_err(|_| TxError::InvalidSignature)
+    }
+
+    /// Balance the sender needs for this transaction to apply: the fee, plus
+    /// the amount for transfers and stakes.
+    pub fn required_balance(&self) -> Option<u64> {
+        match &self.data {
+            TransactionData::Transfer { amount, .. } | TransactionData::Stake { amount } => {
+                self.fee.checked_add(*amount)
             }
-            other => other,
+            TransactionData::Unstake { .. } | TransactionData::Slash { .. } => Some(self.fee),
         }
+    }
+}
+
+fn write_payload(
+    sender: &VerifyingKey,
+    data: &TransactionData,
+    sequence: u64,
+    fee: u64,
+    out: &mut Vec<u8>,
+) {
+    sender.write_bytes(out);
+    match data {
+        TransactionData::Transfer { receiver, amount } => {
+            out.push(0);
+            receiver.write_bytes(out);
+            amount.write_bytes(out);
+        }
+        TransactionData::Stake { amount } => {
+            out.push(1);
+            amount.write_bytes(out);
+        }
+        TransactionData::Unstake { amount } => {
+            out.push(2);
+            amount.write_bytes(out);
+        }
+        TransactionData::Slash { proof } => {
+            out.push(3);
+            proof.write_bytes(out);
+        }
+    }
+    sequence.write_bytes(out);
+    fee.write_bytes(out);
+}
+
+fn signing_hash(
+    chain_id: u64,
+    sender: &VerifyingKey,
+    data: &TransactionData,
+    sequence: u64,
+    fee: u64,
+) -> Hash {
+    let mut payload = Vec::new();
+    write_payload(sender, data, sequence, fee, &mut payload);
+    tagged_hash("rust-proof/tx", &[&chain_id.to_be_bytes(), &payload])
+}
+
+/// Canonical bytes of everything except the signature.
+impl ToBytes for Transaction {
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        write_payload(&self.sender, &self.data, self.sequence, self.fee, out);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{Signer, SigningKey};
+    use crate::crypto::SoftwareIdentity;
 
-    #[test]
-    fn test_transaction_signing_and_verification() {
-        let mut csprng = rand::rng();
-        let sender_keypair = SigningKey::random(&mut csprng);
-        let receiver_keypair = SigningKey::random(&mut csprng);
-
-        let mut tx = Transaction {
-            sender: sender_keypair.verifying_key().clone(),
-            data: TransactionData::Transfer {
-                receiver: receiver_keypair.verifying_key().clone(),
+    fn transfer(chain_id: u64) -> Transaction {
+        let sender = SoftwareIdentity::from_bytes(&[3u8; 32]).unwrap();
+        let receiver = SoftwareIdentity::from_bytes(&[4u8; 32]).unwrap();
+        Transaction::sign(
+            &sender,
+            chain_id,
+            TransactionData::Transfer {
+                receiver: receiver.verifying_key(),
                 amount: 100,
             },
-            sequence: 1,
-            fee: 10,
-            signature: None,
-        };
+            0,
+            10,
+        )
+        .unwrap()
+    }
 
-        // Hash the transaction (without signature)
-        let hash = tx.hash();
+    #[test]
+    fn signature_verifies_only_for_its_chain() {
+        let tx = transfer(1);
+        assert_eq!(tx.verify_signature(1), Ok(()));
+        assert_eq!(tx.verify_signature(2), Err(TxError::InvalidSignature));
+    }
 
-        // Sign the hash
-        let signature = sender_keypair.sign(&hash[..]);
-        tx.signature = Some(signature);
+    #[test]
+    fn tampering_invalidates_the_signature() {
+        let mut tx = transfer(1);
+        tx.fee = 0;
+        assert_eq!(tx.verify_signature(1), Err(TxError::InvalidSignature));
+    }
 
-        // Verify
-        assert!(tx.is_valid());
+    #[test]
+    fn required_balance_includes_the_fee() {
+        assert_eq!(transfer(1).required_balance(), Some(110));
+    }
+
+    #[test]
+    fn postcard_round_trip() {
+        let tx = transfer(1);
+        let bytes = postcard::to_allocvec(&tx).unwrap();
+        let decoded: Transaction = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded, tx);
+        assert_eq!(decoded.id(), tx.id());
     }
 }

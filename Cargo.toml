@@ -1,17 +1,29 @@
 [workspace]
 resolver = "3"
-members = [
-    "crates/core",
-    "crates/node",
-    "crates/network",
-    "examples/rp-runtime",
-    "examples/rp-bridge",
-    "examples/rp-wallet",
-]
+members = ["crates/core"]
 # Built separately with its own ESP-IDF toolchain and target.
 exclude = ["examples/erp-runtime"]
-default-members = [
-    "crates/core",
-    "crates/node",
-    "crates/network",
-]
+default-members = ["crates/core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Kinubi/rust-proof"
+authors = ["Kinubi"]
+keywords = ["blockchain", "proof-of-stake", "no-std", "embedded", "p2p"]
+categories = ["cryptography::cryptocurrencies", "no-std", "embedded"]
+
+[workspace.dependencies]
+# The published crates are named rust-proof-*; inside the workspace they are
+# imported under the shorter rp_* names.
+rp-core = { package = "rust-proof-core", version = "0.1.0", path = "crates/core" }
+rp-node = { package = "rust-proof-node", version = "0.1.0", path = "crates/node" }
+rp-network = { package = "rust-proof-network", version = "0.1.0", path = "crates/network", default-features = false }
+
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+log = { version = "0.4", default-features = false }
+async-channel = { version = "2.5", default-features = false }
+rand = "0.10.4"
