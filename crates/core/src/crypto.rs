@@ -123,26 +123,41 @@ impl Identity for SoftwareIdentity {
     }
 }
 
-/// Serde adapter that stores a [`VerifyingKey`] as its 33 compressed bytes.
+/// Serde adapter for a [`VerifyingKey`]: its 33 compressed bytes in binary
+/// formats, and the hex of those bytes in text formats such as JSON.
 pub mod serde_verifying_key {
     use super::*;
+    use alloc::string::String;
 
     pub fn serialize<S>(key: &VerifyingKey, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        serializer.serialize_bytes(&verifying_key_to_bytes(key))
+        let bytes = verifying_key_to_bytes(key);
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&crate::hex::encode(&bytes))
+        } else {
+            serializer.serialize_bytes(&bytes)
+        }
     }
 
     pub fn deserialize<'de, D>(deserializer: D) -> Result<VerifyingKey, D::Error>
     where
         D: Deserializer<'de>,
     {
-        let bytes = Vec::<u8>::deserialize(deserializer)?;
-        let len = bytes.len();
-        let key_bytes: PublicKeyBytes = bytes
-            .try_into()
-            .map_err(|_| D::Error::invalid_length(len, &"33-byte compressed P-256 public key"))?;
+        let expected = "33-byte compressed P-256 public key";
+        let key_bytes: PublicKeyBytes = if deserializer.is_human_readable() {
+            let text = String::deserialize(deserializer)?;
+            crate::hex::decode_array(&text).ok_or_else(|| {
+                D::Error::invalid_value(serde::de::Unexpected::Str(&text), &expected)
+            })?
+        } else {
+            let bytes = Vec::<u8>::deserialize(deserializer)?;
+            let len = bytes.len();
+            bytes
+                .try_into()
+                .map_err(|_| D::Error::invalid_length(len, &expected))?
+        };
 
         verifying_key_from_bytes(&key_bytes)
             .map_err(|_| D::Error::custom("invalid P-256 public key"))

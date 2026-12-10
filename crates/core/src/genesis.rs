@@ -281,4 +281,22 @@ mod tests {
         let decoded: Genesis = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(decoded, genesis);
     }
+
+    #[test]
+    fn genesis_is_readable_as_json_and_compact_as_postcard() {
+        let genesis = Genesis::development();
+
+        let json = serde_json::to_string(&genesis).unwrap();
+        let key = crate::hex::encode(&crate::crypto::verifying_key_to_bytes(
+            &genesis.accounts[0].key,
+        ));
+        assert!(json.contains(&key), "keys are written as hex: {json}");
+        let from_json: Genesis = serde_json::from_str(&json).unwrap();
+        assert_eq!(from_json, genesis);
+
+        let binary = postcard::to_allocvec(&genesis).unwrap();
+        let from_binary: Genesis = postcard::from_bytes(&binary).unwrap();
+        assert_eq!(from_binary, genesis);
+        assert!(binary.len() < json.len());
+    }
 }

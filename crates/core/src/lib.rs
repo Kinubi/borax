@@ -53,6 +53,7 @@ pub mod chain;
 pub mod crypto;
 pub mod errors;
 pub mod genesis;
+pub mod hex;
 pub mod merkle;
 pub mod models;
 pub mod state;
