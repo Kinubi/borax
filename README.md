@@ -70,6 +70,9 @@ rest from its peers, which exchange signed address records.
 
 [docs/architecture.md](docs/architecture.md) describes all of this in
 detail, including what the design does not attempt.
+[docs/deployment.md](docs/deployment.md) explains how to set up a network
+of your own: creating the chain, running validators, and letting other
+nodes, wallets and embedded boards join.
 
 ## Status
 
