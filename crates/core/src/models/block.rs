@@ -34,7 +34,7 @@ pub struct BlockHeader {
 impl BlockHeader {
     /// The block hash.
     pub fn hash(&self) -> Hash {
-        tagged_hash("rust-proof/block", &[&self.to_bytes()])
+        tagged_hash("borax/block", &[&self.to_bytes()])
     }
 
     pub fn verify_signature(&self, signature: &Signature) -> Result<(), CryptoError> {

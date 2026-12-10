@@ -13,11 +13,11 @@
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
-use rust_proof_core::crypto::{
+use borax_core::crypto::{
     Hash, Identity, PeerId, Signature, Verifier, VerifyingKey, peer_id_from_public_key,
     tagged_hash, verifying_key_to_bytes,
 };
-use rust_proof_core::errors::CryptoError;
+use borax_core::errors::CryptoError;
 
 use crate::wire::{DEFAULT_MAX_BLOCKS_PER_RESPONSE, DEFAULT_MAX_FRAME_LEN};
 
@@ -62,7 +62,7 @@ impl LocalNode {
 pub struct NodeHello {
     pub version: u16,
     pub genesis_hash: Hash,
-    #[serde(with = "rust_proof_core::crypto::serde_verifying_key")]
+    #[serde(with = "borax_core::crypto::serde_verifying_key")]
     pub public_key: VerifyingKey,
     /// The sender's identifier on the transport carrying this hello.
     pub transport_id: Vec<u8>,
@@ -123,7 +123,7 @@ fn transcript(
     max_blocks_per_response: u16,
 ) -> Hash {
     tagged_hash(
-        "rust-proof/hello",
+        "borax/hello",
         &[
             &version.to_be_bytes(),
             genesis_hash,
@@ -218,7 +218,7 @@ pub fn verify(
         // A wallet may well hold the same key as the node it talks to, and
         // one key may be open in several wallets at once. Clients are
         // therefore named per connection rather than per key.
-        PeerRole::Client => tagged_hash("rust-proof/client", &[&key, &hello.transport_id]),
+        PeerRole::Client => tagged_hash("borax/client", &[&key, &hello.transport_id]),
     };
 
     Ok(PeerInfo {
@@ -233,7 +233,7 @@ pub fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_proof_core::crypto::SoftwareIdentity;
+    use borax_core::crypto::SoftwareIdentity;
 
     fn setup() -> (SoftwareIdentity, SoftwareIdentity, LocalNode) {
         (

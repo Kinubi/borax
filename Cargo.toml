@@ -1,24 +1,24 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/node", "crates/network", "examples/rp-runtime", "examples/rp-wallet"]
+members = ["crates/core", "crates/node", "crates/network", "examples/borax-runtime", "examples/borax-wallet"]
 # Built separately with its own ESP-IDF toolchain and target.
-exclude = ["examples/erp-runtime"]
-default-members = ["crates/core", "crates/node", "crates/network", "examples/rp-runtime", "examples/rp-wallet"]
+exclude = ["examples/borax-esp"]
+default-members = ["crates/core", "crates/node", "crates/network", "examples/borax-runtime", "examples/borax-wallet"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/Kinubi/rust-proof"
+repository = "https://github.com/Kinubi/borax"
 authors = ["Kinubi"]
 keywords = ["blockchain", "proof-of-stake", "no-std", "embedded", "p2p"]
 categories = ["cryptography::cryptocurrencies", "no-std", "embedded"]
 
 [workspace.dependencies]
-rust-proof-core = { version = "0.1.0", path = "crates/core" }
-rust-proof-node = { version = "0.1.0", path = "crates/node" }
-rust-proof-network = { version = "0.1.0", path = "crates/network", default-features = false }
+borax-core = { version = "0.1.0", path = "crates/core" }
+borax-node = { version = "0.1.0", path = "crates/node" }
+borax-network = { version = "0.1.0", path = "crates/network", default-features = false }
 
 serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }

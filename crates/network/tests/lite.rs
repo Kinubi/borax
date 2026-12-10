@@ -6,10 +6,10 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use borax_network::lite::{LiteConfig, LiteNetwork, Platform};
+use borax_network::service::BoxFuture;
 use common::{exercise, identity, local_node, node};
 use futures::stream;
-use rust_proof_network::lite::{LiteConfig, LiteNetwork, Platform};
-use rust_proof_network::service::BoxFuture;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt};
 
@@ -43,7 +43,7 @@ fn dialing(address: SocketAddr) -> LiteConfig {
 #[cfg(feature = "libp2p")]
 mod with_libp2p {
     use super::*;
-    use rust_proof_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork, Multiaddr};
+    use borax_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork, Multiaddr};
 
     fn socket_addr(address: &Multiaddr) -> SocketAddr {
         use libp2p::multiaddr::Protocol;

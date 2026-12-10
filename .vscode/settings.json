@@ -2,7 +2,7 @@
     // 1. Tell RA about both projects explicitly
     "rust-analyzer.linkedProjects": [
         "Cargo.toml", // The x86 Root Project
-        "examples/erp-runtime/Cargo.toml" // The ESP Sub-Project
+        "examples/borax-esp/Cargo.toml" // The ESP Sub-Project
     ],
     // 2. CRITICAL: Remove any global target setting
     // If you leave this set, it overrides local configs!
@@ -12,7 +12,7 @@
     "rust-analyzer.cargo.extraArgs": [],
     // 4. Optional: Prevent x86 checks from checking the ESP folder
     "files.watcherExclude": {
-        "**/erp-runtime/target/**": true
+        "**/borax-esp/target/**": true
     },
     // This tells RA to find its own way if the above paths fail
     "rust-analyzer.workspace.discoverConfig": null

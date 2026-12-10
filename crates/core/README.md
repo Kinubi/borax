@@ -1,6 +1,6 @@
-# rust-proof-core
+# borax-core
 
-The consensus rules of the rust-proof proof-of-stake chain.
+The consensus rules of the Borax proof-of-stake chain.
 
 This crate defines what a valid chain is and nothing else. It has no
 networking, storage, clock or async code. Every function is a pure function
@@ -25,9 +25,9 @@ allocator, so a server and a microcontroller run exactly the same rules.
 ## Example
 
 ```rust
-use rust_proof_core::chain::{apply_block, build_block};
-use rust_proof_core::crypto::SoftwareIdentity;
-use rust_proof_core::genesis::Genesis;
+use borax_core::chain::{apply_block, build_block};
+use borax_core::crypto::SoftwareIdentity;
+use borax_core::genesis::Genesis;
 
 let genesis = Genesis::development();
 let validator = SoftwareIdentity::new(Genesis::development_signing_key());

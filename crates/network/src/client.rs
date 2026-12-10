@@ -10,8 +10,8 @@
 //! role is [`PeerRole::Client`], then hand
 //! the application's ends of its channels to [`Client::new`].
 
-use rust_proof_core::crypto::{Hash, PeerId, VerifyingKey};
-use rust_proof_core::models::transaction::Transaction;
+use borax_core::crypto::{Hash, PeerId, VerifyingKey};
+use borax_core::models::transaction::Transaction;
 
 use crate::driver::{CommandSender, EventReceiver, NetworkCommand, NetworkEvent};
 use crate::error::NetworkError;

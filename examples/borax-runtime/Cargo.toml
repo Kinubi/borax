@@ -1,0 +1,28 @@
+[package]
+name = "borax-runtime"
+description = "A Borax node for desktops and servers."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["iroh"]
+# Also join the iroh network, for peers that cannot accept connections.
+iroh = ["borax-network/iroh"]
+
+[dependencies]
+borax-core = { workspace = true }
+borax-node = { workspace = true }
+borax-network = { workspace = true, features = ["libp2p"] }
+anyhow = "1"
+async-channel = { workspace = true, features = ["std"] }
+clap = { version = "4", features = ["derive"] }
+env_logger = "0.11"
+log = { workspace = true }
+rand = { workspace = true }
+serde_json = "1"
+sled = "0.34.7"
+tokio = { version = "1.49", features = ["full"] }
+
+[dev-dependencies]
+tempfile = "3"

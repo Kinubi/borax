@@ -7,14 +7,14 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use borax_core::crypto::Identity;
+use borax_network::driver::NetworkEvent;
+use borax_network::iroh::{self, IrohConfig, IrohNetwork, Reach, SecretKey};
+use borax_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork};
+use borax_network::lite::{LiteConfig, LiteNetwork, Platform};
+use borax_network::multi::MultiNetwork;
+use borax_network::service::BoxFuture;
 use common::{identity, local_node, node, round_trip};
-use rust_proof_core::crypto::Identity;
-use rust_proof_network::driver::NetworkEvent;
-use rust_proof_network::iroh::{self, IrohConfig, IrohNetwork, Reach, SecretKey};
-use rust_proof_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork};
-use rust_proof_network::lite::{LiteConfig, LiteNetwork, Platform};
-use rust_proof_network::multi::MultiNetwork;
-use rust_proof_network::service::BoxFuture;
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt};
 

@@ -68,7 +68,7 @@ pub fn signing_key_from_bytes(bytes: &[u8; 32]) -> Result<SigningKey, CryptoErro
 
 /// Derives a node's [`PeerId`] from its public key.
 pub fn peer_id_from_public_key(key: &PublicKeyBytes) -> PeerId {
-    tagged_hash("rust-proof/peer-id", &[key])
+    tagged_hash("borax/peer-id", &[key])
 }
 
 /// Something that can sign on behalf of one account.

@@ -3,12 +3,12 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use rust_proof_core::crypto::{Hash, PublicKeyBytes};
-use rust_proof_core::errors::TxError;
-use rust_proof_core::genesis::ChainParams;
-use rust_proof_core::models::transaction::Transaction;
-use rust_proof_core::state::State;
-use rust_proof_network::wire::RejectReason;
+use borax_core::crypto::{Hash, PublicKeyBytes};
+use borax_core::errors::TxError;
+use borax_core::genesis::ChainParams;
+use borax_core::models::transaction::Transaction;
+use borax_core::state::State;
+use borax_network::wire::RejectReason;
 
 /// How far ahead of an account's nonce a queued transaction may be.
 const MAX_SEQUENCE_GAP: u64 = 16;
@@ -160,9 +160,9 @@ impl Mempool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_proof_core::crypto::{Identity, SoftwareIdentity};
-    use rust_proof_core::genesis::Genesis;
-    use rust_proof_core::models::transaction::TransactionData;
+    use borax_core::crypto::{Identity, SoftwareIdentity};
+    use borax_core::genesis::Genesis;
+    use borax_core::models::transaction::TransactionData;
 
     fn setup() -> (ChainParams, State, SoftwareIdentity) {
         let genesis = Genesis::development();

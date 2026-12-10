@@ -21,7 +21,7 @@ use ::libp2p::{StreamProtocol, Swarm, SwarmBuilder, noise, ping, tcp, yamux};
 use futures::stream::StreamExt;
 use libp2p_stream::{Control, IncomingStreams};
 
-use rust_proof_core::crypto::Identity;
+use borax_core::crypto::Identity;
 
 use crate::driver::{CommandReceiver, EventSender};
 use crate::error::NetworkError;
@@ -62,7 +62,7 @@ impl Libp2pConfig {
     }
 }
 
-/// A rust-proof network driver over rust-libp2p.
+/// A Borax network driver over rust-libp2p.
 pub struct Libp2pNetwork {
     service: Service<Libp2pTransport>,
 }

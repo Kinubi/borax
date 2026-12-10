@@ -20,14 +20,14 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use rust_proof_core::chain::{apply_block, is_better_head};
-use rust_proof_core::crypto::{Hash, Signature};
-use rust_proof_core::errors::{BlockError, GenesisError};
-use rust_proof_core::genesis::{ChainParams, Genesis};
-use rust_proof_core::models::block::{Block, BlockHeader, SignedHeader};
-use rust_proof_core::state::State;
-use rust_proof_core::traits::{FromBytes, ToBytes};
-use rust_proof_network::framing::encoded_len;
+use borax_core::chain::{apply_block, is_better_head};
+use borax_core::crypto::{Hash, Signature};
+use borax_core::errors::{BlockError, GenesisError};
+use borax_core::genesis::{ChainParams, Genesis};
+use borax_core::models::block::{Block, BlockHeader, SignedHeader};
+use borax_core::state::State;
+use borax_core::traits::{FromBytes, ToBytes};
+use borax_network::framing::encoded_len;
 
 use crate::store::{Column, KeyValueStore, StoreError};
 

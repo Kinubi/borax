@@ -3,12 +3,12 @@
 
 use std::time::Duration;
 
-use rust_proof_core::crypto::{Identity, PeerId, SoftwareIdentity};
-use rust_proof_network::driver::{
+use borax_core::crypto::{Identity, PeerId, SoftwareIdentity};
+use borax_network::driver::{
     CommandSender, EventReceiver, EventSender, NetworkCommand, NetworkEvent,
 };
-use rust_proof_network::hello::{LocalNode, PeerInfo, PeerRole};
-use rust_proof_network::wire::{Request, Response, Status};
+use borax_network::hello::{LocalNode, PeerInfo, PeerRole};
+use borax_network::wire::{Request, Response, Status};
 
 pub const GENESIS: [u8; 32] = [9u8; 32];
 const WAIT: Duration = Duration::from_secs(20);
@@ -32,11 +32,7 @@ pub struct Node {
 /// `run` takes.
 pub fn node(
     identity: &SoftwareIdentity,
-) -> (
-    Node,
-    rust_proof_network::driver::CommandReceiver,
-    EventSender,
-) {
+) -> (Node, borax_network::driver::CommandReceiver, EventSender) {
     let (commands, command_receiver) = async_channel::bounded(16);
     let (event_sender, events) = async_channel::bounded(16);
     (

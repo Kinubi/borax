@@ -135,12 +135,12 @@ impl Genesis {
     /// Hash of the whole configuration. Used as the genesis block's parent
     /// hash, which ties every block of the chain to these parameters.
     pub fn hash(&self) -> Hash {
-        tagged_hash("rust-proof/genesis", &[&self.to_bytes()])
+        tagged_hash("borax/genesis", &[&self.to_bytes()])
     }
 
     /// The ledger before block 1.
     pub fn state(&self) -> State {
-        let mut state = State::new(tagged_hash("rust-proof/genesis-seed", &[&self.hash()]));
+        let mut state = State::new(tagged_hash("borax/genesis-seed", &[&self.hash()]));
         for account in &self.accounts {
             state.accounts.insert(
                 verifying_key_to_bytes(&account.key),

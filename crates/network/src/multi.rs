@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use futures::stream::{self, StreamExt};
 
-use rust_proof_core::crypto::PeerId;
+use borax_core::crypto::PeerId;
 
 use crate::driver::{
     CommandReceiver, CommandSender, EventReceiver, EventSender, NetworkCommand, NetworkEvent,
@@ -194,9 +194,9 @@ mod tests {
     use super::*;
     use crate::hello::{PeerInfo, PeerRole};
     use crate::wire::{Request, Response};
+    use borax_core::crypto::{Identity, SoftwareIdentity};
     use futures::executor::LocalPool;
     use futures::task::LocalSpawnExt;
-    use rust_proof_core::crypto::{Identity, SoftwareIdentity};
 
     struct FakeDriver {
         commands: CommandReceiver,

@@ -4,8 +4,8 @@ mod common;
 
 use std::time::Duration;
 
+use borax_network::iroh::{self, IrohConfig, IrohNetwork, Reach, SecretKey};
 use common::{exercise, identity, local_node, node};
-use rust_proof_network::iroh::{self, IrohConfig, IrohNetwork, Reach, SecretKey};
 
 fn direct() -> IrohConfig {
     let mut config = IrohConfig::new(SecretKey::generate());

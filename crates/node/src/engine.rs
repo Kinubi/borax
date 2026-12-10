@@ -12,18 +12,18 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use rust_proof_core::chain::build_block;
-use rust_proof_core::crypto::{
+use borax_core::chain::build_block;
+use borax_core::crypto::{
     Hash, Identity, PeerId, PublicKeyBytes, VerifyingKey, verifying_key_to_bytes,
 };
-use rust_proof_core::errors::BlockError;
-use rust_proof_core::genesis::{ChainParams, Genesis};
-use rust_proof_core::models::block::{Block, SignedHeader};
-use rust_proof_core::models::slashing::SlashProof;
-use rust_proof_core::models::transaction::{Transaction, TransactionData};
-use rust_proof_network::driver::{NetworkCommand, NetworkEvent};
-use rust_proof_network::hello::{LocalNode, PeerInfo, PeerRole};
-use rust_proof_network::wire::{
+use borax_core::errors::BlockError;
+use borax_core::genesis::{ChainParams, Genesis};
+use borax_core::models::block::{Block, SignedHeader};
+use borax_core::models::slashing::SlashProof;
+use borax_core::models::transaction::{Transaction, TransactionData};
+use borax_network::driver::{NetworkCommand, NetworkEvent};
+use borax_network::hello::{LocalNode, PeerInfo, PeerRole};
+use borax_network::wire::{
     AccountInfo, BlocksResponse, ErrorCode, RejectReason, Request, Response, Status,
 };
 

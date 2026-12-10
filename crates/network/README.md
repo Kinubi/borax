@@ -1,6 +1,6 @@
-# rust-proof-network
+# borax-network
 
-The network protocol of the rust-proof chain, and three transports that
+The network protocol of the Borax chain, and three transports that
 carry it.
 
 ## The protocol
@@ -22,7 +22,7 @@ every participant has to agree on:
   Peers are identified by their chain key, never by a transport address, so
   the node does not know or care which transport a peer arrived on.
 
-`rust-proof-node` depends on this layer only.
+`borax-node` depends on this layer only.
 
 ## The transports
 
@@ -45,8 +45,8 @@ plain request to each connected peer.
 ### Starting a driver
 
 ```rust,ignore
-use rust_proof_network::hello::{LocalNode, PeerRole};
-use rust_proof_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork};
+use borax_network::hello::{LocalNode, PeerRole};
+use borax_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork};
 
 let mut config = Libp2pConfig::new(Keypair::generate_ed25519());
 config.listen = vec!["/ip4/0.0.0.0/tcp/4001".parse()?];
@@ -59,7 +59,7 @@ let (commands, driver_commands) = async_channel::bounded(64);
 let (driver_events, events) = async_channel::bounded(64);
 tokio::spawn(network.run(driver_commands, driver_events));
 
-// `commands` and `events` are what rust-proof-node's runner takes.
+// `commands` and `events` are what borax-node's runner takes.
 ```
 
 The other two drivers follow the same pattern with their own config types.
@@ -121,9 +121,9 @@ similar targets provide. It does not need threads.
 
 | transport | purpose | identifier |
 |---|---|---|
-| libp2p | hello handshake | `/rust-proof/hello/1` |
-| libp2p | requests | `/rust-proof/req/1` |
-| iroh | ALPN | `rust-proof/1` |
+| libp2p | hello handshake | `/borax/hello/1` |
+| libp2p | requests | `/borax/req/1` |
+| iroh | ALPN | `borax/1` |
 
 On iroh, the first byte of each stream is `0` for a hello and `1` for a
 request.

@@ -12,7 +12,7 @@ use crate::crypto::{Hash, tagged_hash};
 /// avoids the classic duplicate-leaf ambiguity.
 pub fn merkle_root(leaves: &[Hash]) -> Hash {
     if leaves.is_empty() {
-        return tagged_hash("rust-proof/merkle-empty", &[]);
+        return tagged_hash("borax/merkle-empty", &[]);
     }
 
     let mut level: Vec<Hash> = leaves.to_vec();
@@ -20,7 +20,7 @@ pub fn merkle_root(leaves: &[Hash]) -> Hash {
         let mut next = Vec::with_capacity(level.len().div_ceil(2));
         for pair in level.chunks(2) {
             match pair {
-                [left, right] => next.push(tagged_hash("rust-proof/merkle-node", &[left, right])),
+                [left, right] => next.push(tagged_hash("borax/merkle-node", &[left, right])),
                 [single] => next.push(*single),
                 _ => unreachable!("chunks(2) yields one or two items"),
             }

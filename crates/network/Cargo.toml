@@ -1,6 +1,6 @@
 [package]
-name = "rust-proof-network"
-description = "Wire protocol and network transports (libp2p, iroh, and a small embedded libp2p-compatible stack) for rust-proof nodes."
+name = "borax-network"
+description = "Wire protocol and network transports (libp2p, iroh, and a small embedded libp2p-compatible stack) for Borax nodes."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,7 +26,7 @@ libp2p-lite = ["std", "dep:snow", "dep:yamux", "dep:quick-protobuf", "dep:libp2p
 iroh = ["std", "dep:iroh", "dep:tokio", "dep:tokio-util"]
 
 [dependencies]
-rust-proof-core = { workspace = true }
+borax-core = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
 log = { workspace = true }

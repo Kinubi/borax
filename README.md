@@ -1,7 +1,11 @@
-# rust-proof
+# Borax
 
 A small proof-of-stake blockchain in Rust that runs the same node on a
 server and on a microcontroller.
+
+The name is from blacksmithing: borax is the flux that keeps steel from
+oxidising at the weld, so that separate pieces can be joined cleanly. The
+project began as "rust-proof", and the pun survives.
 
 It is three library crates and three example programs built from them.
 
@@ -9,9 +13,9 @@ It is three library crates and three example programs built from them.
 
 | crate | what it is | `no_std` |
 |---|---|---|
-| [`rust-proof-core`](crates/core) | The consensus rules: transactions, blocks, the account ledger, staking, slashing, block validation and fork choice. Pure functions over plain data. | yes |
-| [`rust-proof-node`](crates/node) | The node: chain storage, fork handling, sync, transaction pool, block production. A synchronous state machine with no I/O of its own. | yes |
-| [`rust-proof-network`](crates/network) | The peer protocol, and three transports that carry it: rust-libp2p, a small libp2p-compatible stack for embedded targets, and iroh. | protocol layer only |
+| [`borax-core`](crates/core) | The consensus rules: transactions, blocks, the account ledger, staking, slashing, block validation and fork choice. Pure functions over plain data. | yes |
+| [`borax-node`](crates/node) | The node: chain storage, fork handling, sync, transaction pool, block production. A synchronous state machine with no I/O of its own. | yes |
+| [`borax-network`](crates/network) | The peer protocol, and three transports that carry it: rust-libp2p, a small libp2p-compatible stack for embedded targets, and iroh. | protocol layer only |
 
 The split is by what each crate has to know. `core` knows nothing about
 time, storage or peers. `node` knows what to do with blocks and peers but
@@ -22,9 +26,9 @@ what a block means.
 
 | program | what it is |
 |---|---|
-| [`rp-runtime`](examples/rp-runtime) | A node for desktops and servers: sled, key files, libp2p and iroh. |
-| [`erp-runtime`](examples/erp-runtime) | The same node as firmware for the ESP32-P4: NVS flash, an eFuse key, the embedded network stack. |
-| [`rp-wallet`](examples/rp-wallet) | A command-line wallet. |
+| [`borax-runtime`](examples/borax-runtime) | A node for desktops and servers: sled, key files, libp2p and iroh. |
+| [`borax-esp`](examples/borax-esp) | The same node as firmware for the ESP32-P4: NVS flash, an eFuse key, the embedded network stack. |
+| [`borax-wallet`](examples/borax-wallet) | A command-line wallet. |
 
 The two runtimes are thin on purpose. Each is a few hundred lines that
 pick a database, a key store, a clock and a transport, and hand them to the
@@ -35,12 +39,12 @@ other clients.
 
 ```sh
 # A development chain with one validator.
-cargo run -p rp-runtime -- run --dev --validator
+cargo run -p borax-runtime -- run --dev --validator
 
 # In another terminal: a wallet.
-cargo run -p rp-wallet -- new
-cargo run -p rp-wallet -- --dev --dev-validator transfer <address printed above> 5000
-cargo run -p rp-wallet -- --dev balance
+cargo run -p borax-wallet -- new
+cargo run -p borax-wallet -- --dev --dev-validator transfer <address printed above> 5000
+cargo run -p borax-wallet -- --dev balance
 ```
 
 See each example's README for more, including how to start a chain of your
@@ -80,7 +84,7 @@ anything of value.
 cargo test --workspace --all-features
 ```
 
-`examples/erp-runtime` is a separate cargo workspace that needs the ESP
+`examples/borax-esp` is a separate cargo workspace that needs the ESP
 toolchain; see its README.
 
 ## License

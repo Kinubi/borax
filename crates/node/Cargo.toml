@@ -1,6 +1,6 @@
 [package]
-name = "rust-proof-node"
-description = "Transport- and storage-agnostic node engine for the rust-proof proof-of-stake chain: sync, mempool, block production and fork handling. no_std + alloc."
+name = "borax-node"
+description = "Transport- and storage-agnostic node engine for the Borax proof-of-stake chain: sync, mempool, block production and fork handling. no_std + alloc."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,8 +12,8 @@ categories.workspace = true
 readme = "README.md"
 
 [dependencies]
-rust-proof-core = { workspace = true }
-rust-proof-network = { workspace = true }
+borax-core = { workspace = true }
+borax-network = { workspace = true }
 postcard = { workspace = true }
 async-channel = { workspace = true }
 log = { workspace = true }

@@ -2,7 +2,7 @@
 
 use libp2p_identity::{PeerId, PublicKey, ecdsa};
 
-use rust_proof_core::crypto::Identity;
+use borax_core::crypto::Identity;
 
 use super::noise::{self, NoiseHandshakePayload, STATIC_KEY_DOMAIN};
 use crate::error::NetworkError;
@@ -95,7 +95,7 @@ fn der_signature(raw: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_proof_core::crypto::SoftwareIdentity;
+    use borax_core::crypto::SoftwareIdentity;
 
     #[test]
     fn noise_signature_verifies_as_a_libp2p_signature() {

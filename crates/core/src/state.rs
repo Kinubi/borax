@@ -135,7 +135,7 @@ impl State {
         let epoch = params.epoch_of(slot);
         if epoch > self.epoch {
             self.epoch_seed = tagged_hash(
-                "rust-proof/epoch-seed",
+                "borax/epoch-seed",
                 &[&self.epoch_seed, parent_hash, &epoch.to_be_bytes()],
             );
             self.epoch = epoch;
@@ -170,10 +170,7 @@ impl State {
             return None;
         }
 
-        let draw = tagged_hash(
-            "rust-proof/proposer",
-            &[&self.epoch_seed, &slot.to_be_bytes()],
-        );
+        let draw = tagged_hash("borax/proposer", &[&self.epoch_seed, &slot.to_be_bytes()]);
         let mut ticket_bytes = [0u8; 16];
         ticket_bytes.copy_from_slice(&draw[..16]);
         let ticket = u128::from_be_bytes(ticket_bytes) % total;
@@ -348,13 +345,13 @@ impl State {
         let leaves: Vec<Hash> = self
             .accounts
             .iter()
-            .map(|(key, account)| tagged_hash("rust-proof/account", &[key, &account.to_bytes()]))
+            .map(|(key, account)| tagged_hash("borax/account", &[key, &account.to_bytes()]))
             .collect();
         let accounts_root = merkle_root(&leaves);
 
         let mut consensus = Vec::new();
         self.write_consensus_fields(&mut consensus);
-        tagged_hash("rust-proof/state", &[&accounts_root, &consensus])
+        tagged_hash("borax/state", &[&accounts_root, &consensus])
     }
 
     fn write_consensus_fields(&self, out: &mut Vec<u8>) {

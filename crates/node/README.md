@@ -1,8 +1,8 @@
-# rust-proof-node
+# borax-node
 
-The node engine for the rust-proof proof-of-stake chain.
+The node engine for the Borax proof-of-stake chain.
 
-`rust-proof-core` defines what a valid block is. This crate does everything
+`borax-core` defines what a valid block is. This crate does everything
 else a node has to do: follow the chain, choose between forks, keep a
 transaction pool, sync with peers, propose blocks when it is a validator,
 and report validators that sign two blocks for one slot.
@@ -15,7 +15,7 @@ do itself:
 | the runtime provides | as |
 |---|---|
 | durable storage | an implementation of `store::KeyValueStore` |
-| a network | any transport that speaks the `rust-proof-network` driver contract |
+| a network | any transport that speaks the `borax-network` driver contract |
 | time | an implementation of `runner::Platform` (a clock and a sleep) |
 
 ## Using it
@@ -23,9 +23,9 @@ do itself:
 Most runtimes only need `runner::run`:
 
 ```rust,ignore
-use rust_proof_node::config::NodeConfig;
-use rust_proof_node::engine::NodeEngine;
-use rust_proof_node::runner::{self, NodeChannels};
+use borax_node::config::NodeConfig;
+use borax_node::engine::NodeEngine;
+use borax_node::runner::{self, NodeChannels};
 
 let engine = NodeEngine::new(&genesis, Box::new(store), Box::new(identity), NodeConfig::default())?;
 
@@ -42,11 +42,11 @@ If you want to drive the node yourself, for a simulation or a test, use the
 engine directly. It is a plain state machine:
 
 ```rust
-use rust_proof_core::crypto::SoftwareIdentity;
-use rust_proof_core::genesis::Genesis;
-use rust_proof_node::config::NodeConfig;
-use rust_proof_node::engine::{NodeEngine, NodeInput};
-use rust_proof_node::store::MemoryStore;
+use borax_core::crypto::SoftwareIdentity;
+use borax_core::genesis::Genesis;
+use borax_node::config::NodeConfig;
+use borax_node::engine::{NodeEngine, NodeInput};
+use borax_node::store::MemoryStore;
 
 let genesis = Genesis::development();
 let validator = SoftwareIdentity::new(Genesis::development_signing_key());

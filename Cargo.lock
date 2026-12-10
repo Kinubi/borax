@@ -446,6 +446,89 @@ dependencies = [
 ]
 
 [[package]]
+name = "borax-core"
+version = "0.1.0"
+dependencies = [
+ "p256",
+ "postcard",
+ "rand",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "borax-network"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "borax-core",
+ "futures",
+ "iroh",
+ "libp2p",
+ "libp2p-identity",
+ "libp2p-stream",
+ "log",
+ "postcard",
+ "quick-protobuf",
+ "serde",
+ "snow 0.9.7",
+ "tokio",
+ "tokio-util",
+ "unsigned-varint",
+ "yamux",
+]
+
+[[package]]
+name = "borax-node"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "borax-core",
+ "borax-network",
+ "log",
+ "postcard",
+ "rand",
+]
+
+[[package]]
+name = "borax-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "borax-core",
+ "borax-network",
+ "borax-node",
+ "clap",
+ "env_logger",
+ "log",
+ "rand",
+ "serde_json",
+ "sled",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "borax-wallet"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "borax-core",
+ "borax-network",
+ "borax-runtime",
+ "clap",
+ "env_logger",
+ "log",
+ "rand",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4145,43 +4228,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rp-runtime"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "clap",
- "env_logger",
- "log",
- "rand",
- "rust-proof-core",
- "rust-proof-network",
- "rust-proof-node",
- "serde_json",
- "sled",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "rp-wallet"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "clap",
- "env_logger",
- "log",
- "rand",
- "rp-runtime",
- "rust-proof-core",
- "rust-proof-network",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "rtnetlink"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4197,52 +4243,6 @@ dependencies = [
  "nix",
  "thiserror 1.0.69",
  "tokio",
-]
-
-[[package]]
-name = "rust-proof-core"
-version = "0.1.0"
-dependencies = [
- "p256",
- "postcard",
- "rand",
- "serde",
- "serde_json",
- "sha2 0.11.3",
-]
-
-[[package]]
-name = "rust-proof-network"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "futures",
- "iroh",
- "libp2p",
- "libp2p-identity",
- "libp2p-stream",
- "log",
- "postcard",
- "quick-protobuf",
- "rust-proof-core",
- "serde",
- "snow 0.9.7",
- "tokio",
- "tokio-util",
- "unsigned-varint",
- "yamux",
-]
-
-[[package]]
-name = "rust-proof-node"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "log",
- "postcard",
- "rand",
- "rust-proof-core",
- "rust-proof-network",
 ]
 
 [[package]]

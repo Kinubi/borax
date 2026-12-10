@@ -1,4 +1,4 @@
-//! Consensus rules for the rust-proof proof-of-stake chain.
+//! Consensus rules for the Borax proof-of-stake chain.
 //!
 //! This crate is the single source of truth for what a valid chain looks
 //! like. It contains no networking, storage, clocks or async code, and it
@@ -19,9 +19,9 @@
 //! # Example
 //!
 //! ```
-//! use rust_proof_core::chain::{apply_block, build_block};
-//! use rust_proof_core::crypto::SoftwareIdentity;
-//! use rust_proof_core::genesis::Genesis;
+//! use borax_core::chain::{apply_block, build_block};
+//! use borax_core::crypto::SoftwareIdentity;
+//! use borax_core::genesis::Genesis;
 //!
 //! let genesis = Genesis::development();
 //! let validator = SoftwareIdentity::new(Genesis::development_signing_key());

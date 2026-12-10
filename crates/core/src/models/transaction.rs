@@ -78,14 +78,14 @@ impl Transaction {
     /// Identifier of the transaction. It does not cover the signature, so it
     /// is stable even though ECDSA signatures are malleable.
     pub fn id(&self) -> Hash {
-        tagged_hash("rust-proof/tx-id", &[&self.to_bytes()])
+        tagged_hash("borax/tx-id", &[&self.to_bytes()])
     }
 
     /// Hash of the transaction including its signature. Blocks commit to
     /// this, so a block's body cannot be altered without changing its header.
     pub fn witness_hash(&self) -> Hash {
         tagged_hash(
-            "rust-proof/tx-witness",
+            "borax/tx-witness",
             &[&self.to_bytes(), &self.signature.to_bytes()],
         )
     }
@@ -149,7 +149,7 @@ fn signing_hash(
 ) -> Hash {
     let mut payload = Vec::new();
     write_payload(sender, data, sequence, fee, &mut payload);
-    tagged_hash("rust-proof/tx", &[&chain_id.to_be_bytes(), &payload])
+    tagged_hash("borax/tx", &[&chain_id.to_be_bytes(), &payload])
 }
 
 /// Canonical bytes of everything except the signature.

@@ -1,6 +1,6 @@
 //! Tunables of a node.
 
-use rust_proof_network::wire::{DEFAULT_MAX_BLOCKS_PER_RESPONSE, DEFAULT_MAX_FRAME_LEN};
+use borax_network::wire::{DEFAULT_MAX_BLOCKS_PER_RESPONSE, DEFAULT_MAX_FRAME_LEN};
 
 /// Per-node settings. None of these affect consensus; two nodes with
 /// different configurations still agree on the chain.

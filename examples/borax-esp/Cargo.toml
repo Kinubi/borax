@@ -1,0 +1,58 @@
+[package]
+name = "borax-esp"
+description = "A Borax node for the ESP32-P4."
+version = "0.1.0"
+authors = ["Kinubi <barendbth@gmail.com>"]
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+# Built on its own: it needs the ESP-IDF toolchain and a different target
+# from the rest of the repository.
+[workspace]
+
+[[bin]]
+name = "borax-esp"
+harness = false # do not use the built-in cargo test harness -> resolve rust-analyzer errors
+
+[dependencies]
+borax-core = { path = "../../crates/core" }
+borax-node = { path = "../../crates/node" }
+borax-network = { path = "../../crates/network", features = ["libp2p-lite"] }
+async-channel = "2.5"
+futures = "0.3.32"
+log = "0.4"
+rand = "0.10.1"
+serde_json = "1"
+socket2 = "0.5"
+esp-idf-svc = { version = "0.52.1", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
+esp-idf-hal = "0.46.2"
+embedded-svc = "0.29.0"
+# Remove `generic-queue-8` if you plan to use `embassy-time` WITH `embassy-executor`
+embassy-time = { version = "0.5", features = ["generic-queue-8"] }
+
+[build-dependencies]
+embuild = "0.33"
+
+[package.metadata.esp-idf-sys]
+mcu = "esp32p4"
+esp_idf_version = "v6.0"
+esp_idf_tools_install_dir = "workspace"
+esp_idf_sdkconfig_defaults = ["sdkconfig.defaults"]
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_wifi_remote", version = "1.5.1" }
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_hosted", version = "2.12.3" }
+
+[profile.dev]
+debug = true
+opt-level = "z"
+
+[profile.release]
+opt-level = "s"
+
+[patch.crates-io]
+esp-idf-hal = { git = "https://github.com/esp-rs/esp-idf-hal.git", branch = "master" }
+esp-idf-svc = { git = "https://github.com/esp-rs/esp-idf-svc.git", branch = "master" }
+esp-idf-sys = { git = "https://github.com/esp-rs/esp-idf-sys.git", branch = "master" }

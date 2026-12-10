@@ -24,7 +24,7 @@ use futures::future::{self, Either};
 use futures::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use futures::stream::{FuturesUnordered, Stream, StreamExt};
 
-use rust_proof_core::crypto::{Identity, PeerId};
+use borax_core::crypto::{Identity, PeerId};
 
 use crate::driver::{CommandReceiver, EventSender, NetworkCommand, NetworkEvent};
 use crate::error::NetworkError;
@@ -204,7 +204,7 @@ enum Input<S> {
     TransportClosed,
 }
 
-/// Runs the rust-proof peer protocol over a [`Transport`].
+/// Runs the Borax peer protocol over a [`Transport`].
 pub struct Service<T: Transport> {
     transport: T,
     local: LocalNode,

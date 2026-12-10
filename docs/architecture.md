@@ -1,25 +1,25 @@
 # Architecture
 
-This document describes how rust-proof is put together: what each crate is
+This document describes how Borax is put together: what each crate is
 responsible for, how the pieces talk to each other, and what the design
 deliberately leaves out.
 
 ## Layers
 
 ```text
-  rp-runtime            erp-runtime            rp-wallet
+  borax-runtime            borax-esp            borax-wallet
   (desktop node)        (ESP32 node)           (client)
        │                     │                     │
        │   store, identity, clock, transport       │
        ▼                     ▼                     │
   ┌─────────────────────────────────┐              │
-  │        rust-proof-node          │              │
+  │        borax-node          │              │
   │  chain · mempool · sync · engine│              │
   └───────┬─────────────────┬───────┘              │
           │ rules           │ commands / events    │
           ▼                 ▼                      ▼
   ┌───────────────┐  ┌─────────────────────────────────┐
-  │rust-proof-core│  │       rust-proof-network        │
+  │borax-core│  │       borax-network        │
   │ consensus     │  │ protocol · libp2p · lite · iroh │
   └───────────────┘  └─────────────────────────────────┘
 ```
@@ -35,7 +35,7 @@ Each layer knows only what it has to:
 - A **runtime** supplies the things that differ between machines and wires
   the layers together.
 
-## Consensus (`rust-proof-core`)
+## Consensus (`borax-core`)
 
 ### Time
 
@@ -97,7 +97,7 @@ are destroyed.
 - Nothing penalises a validator for being offline.
 - There are no smart contracts, no light-client proofs and no state sync.
 
-## The node (`rust-proof-node`)
+## The node (`borax-node`)
 
 ### A state machine without I/O
 
@@ -163,7 +163,7 @@ takes the highest fees first while respecting each sender's order. A full
 pool evicts the lowest fee. Transactions from blocks that are reorganised
 away return to the pool.
 
-## The network (`rust-proof-network`)
+## The network (`borax-network`)
 
 ### Protocol
 
@@ -228,7 +228,7 @@ which include those on the other side.
 
 A runtime provides four things and one function that connects them.
 
-| | `rp-runtime` | `erp-runtime` |
+| | `borax-runtime` | `borax-esp` |
 |---|---|---|
 | `KeyValueStore` | sled | NVS flash |
 | `Identity` | key file | eFuse ECDSA key, or a key in NVS |

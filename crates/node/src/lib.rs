@@ -1,6 +1,6 @@
-//! The rust-proof node engine.
+//! The Borax node engine.
 //!
-//! This crate turns the consensus rules of `rust-proof-core` into a working
+//! This crate turns the consensus rules of `borax-core` into a working
 //! node: it follows the chain, keeps a transaction pool, syncs with peers,
 //! handles forks, proposes blocks when it is a validator, and reports
 //! validators that equivocate.
@@ -9,7 +9,7 @@
 //! thread is. A host program (a *runtime*) supplies three things:
 //!
 //! - a [`store::KeyValueStore`] for durable data;
-//! - a network transport speaking the `rust-proof-network` driver contract;
+//! - a network transport speaking the `borax-network` driver contract;
 //! - a [`runner::Platform`] that tells the time and can sleep.
 //!
 //! With those, the whole of a runtime's node logic is one call to
@@ -28,11 +28,11 @@
 //! A single-validator node stepped by hand, with no network at all:
 //!
 //! ```
-//! use rust_proof_core::crypto::SoftwareIdentity;
-//! use rust_proof_core::genesis::Genesis;
-//! use rust_proof_node::config::NodeConfig;
-//! use rust_proof_node::engine::{NodeEngine, NodeInput};
-//! use rust_proof_node::store::MemoryStore;
+//! use borax_core::crypto::SoftwareIdentity;
+//! use borax_core::genesis::Genesis;
+//! use borax_node::config::NodeConfig;
+//! use borax_node::engine::{NodeEngine, NodeInput};
+//! use borax_node::store::MemoryStore;
 //!
 //! let genesis = Genesis::development();
 //! let validator = SoftwareIdentity::new(Genesis::development_signing_key());

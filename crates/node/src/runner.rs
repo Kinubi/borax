@@ -11,9 +11,9 @@ use core::pin::pin;
 use core::task::Poll;
 
 use async_channel::{Receiver, Sender};
+use borax_core::models::transaction::Transaction;
+use borax_network::driver::{NetworkCommand, NetworkEvent};
 use log::{debug, info, warn};
-use rust_proof_core::models::transaction::Transaction;
-use rust_proof_network::driver::{NetworkCommand, NetworkEvent};
 
 use crate::engine::{NodeAction, NodeEngine, NodeInput, Notification};
 

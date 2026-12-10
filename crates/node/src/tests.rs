@@ -5,14 +5,14 @@ use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use rust_proof_core::chain::build_block;
-use rust_proof_core::crypto::{Identity, PeerId, SoftwareIdentity};
-use rust_proof_core::genesis::{Genesis, GenesisAccount};
-use rust_proof_core::models::block::Block;
-use rust_proof_core::models::transaction::{Transaction, TransactionData};
-use rust_proof_network::driver::{NetworkCommand, NetworkEvent};
-use rust_proof_network::hello::{PeerInfo, PeerRole};
-use rust_proof_network::wire::{RejectReason, Request, Response};
+use borax_core::chain::build_block;
+use borax_core::crypto::{Identity, PeerId, SoftwareIdentity};
+use borax_core::genesis::{Genesis, GenesisAccount};
+use borax_core::models::block::Block;
+use borax_core::models::transaction::{Transaction, TransactionData};
+use borax_network::driver::{NetworkCommand, NetworkEvent};
+use borax_network::hello::{PeerInfo, PeerRole};
+use borax_network::wire::{RejectReason, Request, Response};
 
 use crate::config::NodeConfig;
 use crate::engine::{DropReason, NodeAction, NodeEngine, NodeInput, Notification};

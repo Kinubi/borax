@@ -9,16 +9,16 @@
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
-use rust_proof_core::crypto::{Hash, VerifyingKey};
-use rust_proof_core::models::block::Block;
-use rust_proof_core::models::transaction::Transaction;
+use borax_core::crypto::{Hash, VerifyingKey};
+use borax_core::models::block::Block;
+use borax_core::models::transaction::Transaction;
 
 /// Protocol id of the handshake, for transports that negotiate by name.
-pub const HELLO_PROTOCOL: &str = "/rust-proof/hello/1";
+pub const HELLO_PROTOCOL: &str = "/borax/hello/1";
 /// Protocol id of the request/response protocol.
-pub const REQUEST_PROTOCOL: &str = "/rust-proof/req/1";
+pub const REQUEST_PROTOCOL: &str = "/borax/req/1";
 /// ALPN used on QUIC transports.
-pub const ALPN: &[u8] = b"rust-proof/1";
+pub const ALPN: &[u8] = b"borax/1";
 
 /// Default cap on the size of one frame. Small enough for a microcontroller
 /// to buffer.
@@ -38,7 +38,7 @@ pub enum Request {
     AnnounceTransaction(Transaction),
     /// Ask for one account's balances.
     Account {
-        #[serde(with = "rust_proof_core::crypto::serde_verifying_key")]
+        #[serde(with = "borax_core::crypto::serde_verifying_key")]
         key: VerifyingKey,
     },
     /// Submit a transaction and learn whether the node accepted it into its

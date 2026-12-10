@@ -1,4 +1,4 @@
-//! Networking for rust-proof nodes and clients.
+//! Networking for Borax nodes and clients.
 //!
 //! The crate has two layers.
 //!

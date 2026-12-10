@@ -9,7 +9,7 @@
 //! `std` feature) and neither the node engine nor a wallet needs to know
 //! which transport a peer arrived on.
 
-use rust_proof_core::crypto::PeerId;
+use borax_core::crypto::PeerId;
 
 use crate::hello::PeerInfo;
 use crate::wire::{Request, Response};

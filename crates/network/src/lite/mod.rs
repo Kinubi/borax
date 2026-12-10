@@ -27,7 +27,7 @@ use futures::future::{self, Either};
 use futures::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use futures::stream::{BoxStream, FuturesUnordered, Stream, StreamExt};
 
-use rust_proof_core::crypto::Identity;
+use borax_core::crypto::Identity;
 
 use crate::driver::{CommandReceiver, EventSender};
 use crate::error::NetworkError;
@@ -85,7 +85,7 @@ impl Default for LiteConfig {
     }
 }
 
-/// A rust-proof network driver over the lite stack.
+/// A Borax network driver over the lite stack.
 pub struct LiteNetwork<P: Platform> {
     service: Service<LiteTransport<P>>,
 }

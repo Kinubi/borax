@@ -1,6 +1,6 @@
 [package]
-name = "rust-proof-core"
-description = "Consensus rules for the rust-proof proof-of-stake chain: transactions, blocks, state transition and fork choice. no_std + alloc."
+name = "borax-core"
+description = "Consensus rules for the Borax proof-of-stake chain: transactions, blocks, state transition and fork choice. no_std + alloc."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -4,10 +4,10 @@ mod common;
 
 use std::time::Duration;
 
+use borax_network::driver::NetworkEvent;
+use borax_network::hello::{LocalNode, PeerRole};
+use borax_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork};
 use common::{exercise, identity, local_node, node};
-use rust_proof_network::driver::NetworkEvent;
-use rust_proof_network::hello::{LocalNode, PeerRole};
-use rust_proof_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork};
 
 fn listening() -> Libp2pConfig {
     let mut config = Libp2pConfig::new(Keypair::generate_ed25519());

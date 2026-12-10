@@ -5,7 +5,7 @@
 //! QUIC connection first, with hole punching, and falls back to a relay
 //! server, so a node behind a home router is reachable without port
 //! forwarding. Connections are encrypted and authenticated by iroh; the
-//! rust-proof hello then binds the endpoint id to a chain key.
+//! Borax hello then binds the endpoint id to a chain key.
 //!
 //! Each request travels on its own QUIC stream. Since QUIC streams carry no
 //! protocol name, the first byte on a stream says whether it is a hello or
@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use rust_proof_core::crypto::Identity;
+use borax_core::crypto::Identity;
 
 use crate::driver::{CommandReceiver, EventSender};
 use crate::error::NetworkError;
@@ -78,7 +78,7 @@ impl IrohConfig {
     }
 }
 
-/// Binds an iroh endpoint set up for the rust-proof protocol.
+/// Binds an iroh endpoint set up for the Borax protocol.
 ///
 /// This is separate from [`IrohNetwork::new`] so that the endpoint's
 /// address can be read, printed or published before the driver starts.
@@ -95,7 +95,7 @@ pub async fn bind(config: &IrohConfig) -> Result<Endpoint, NetworkError> {
         .map_err(|error| NetworkError::Config(error.to_string()))
 }
 
-/// A rust-proof network driver over iroh.
+/// A Borax network driver over iroh.
 pub struct IrohNetwork {
     service: Service<IrohTransport>,
 }
