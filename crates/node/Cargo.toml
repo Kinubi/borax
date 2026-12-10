@@ -1,18 +1,22 @@
 [package]
-name = "rp-node"
-version = "0.1.0"
-edition = "2024"
+name = "rust-proof-node"
+description = "Transport- and storage-agnostic node engine for the rust-proof proof-of-stake chain: sync, mempool, block production and fork handling. no_std + alloc."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
 
 [dependencies]
-rp-core = { path = "../core" }
-serde = { version = "1.0.228", features = ["derive"] }
-spin = "0.12.3"
-postcard = { version = "1", default-features = false, features = ["alloc"] }
-async-channel = { version = "2.5.0", default-features = false }
-log = { version = "0.4", default-features = false }
+rust-proof-core = { workspace = true }
+rust-proof-network = { workspace = true }
+postcard = { workspace = true }
+async-channel = { workspace = true }
+log = { workspace = true }
 
 [dev-dependencies]
-rand = "0.10.4"
-
-[lib]
-path = "src/lib.rs"
+rand = { workspace = true }

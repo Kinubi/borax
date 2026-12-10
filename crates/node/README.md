@@ -1,11 +1,130 @@
-# rp-node
+# rust-proof-node
 
-`rp-node/` is the shared node-engine crate.
+The node engine for the rust-proof proof-of-stake chain.
 
-Its target role is:
+`rust-proof-core` defines what a valid block is. This crate does everything
+else a node has to do: follow the chain, choose between forks, keep a
+transaction pool, sync with peers, propose blocks when it is a validator,
+and report validators that sign two blocks for one slot.
 
-- device-agnostic node behavior
-- `no_std + alloc`
-- sync logic, peer state, import orchestration, and runtime boundaries
+It is `no_std + alloc`. It never opens a socket, touches a file or spawns a
+thread, so the same engine runs on a server and on a microcontroller. A host
+program, called a runtime here, supplies the three things the engine cannot
+do itself:
 
-This crate is currently only a skeleton. The real implementation work is still ahead.
+| the runtime provides | as |
+|---|---|
+| durable storage | an implementation of `store::KeyValueStore` |
+| a network | any transport that speaks the `rust-proof-network` driver contract |
+| time | an implementation of `runner::Platform` (a clock and a sleep) |
+
+## Using it
+
+Most runtimes only need `runner::run`:
+
+```rust,ignore
+use rust_proof_node::config::NodeConfig;
+use rust_proof_node::engine::NodeEngine;
+use rust_proof_node::runner::{self, NodeChannels};
+
+let engine = NodeEngine::new(&genesis, Box::new(store), Box::new(identity), NodeConfig::default())?;
+
+// The transport gives you one end of each network channel.
+let channels = NodeChannels { network_events, network_commands, local_commands, notifications };
+runner::run(engine, platform, channels).await?;
+```
+
+`local_commands` lets the host submit transactions or shut the node down.
+`notifications` reports what the node is doing (new head, block produced,
+peer dropped, and so on); reading it is optional.
+
+If you want to drive the node yourself, for a simulation or a test, use the
+engine directly. It is a plain state machine:
+
+```rust
+use rust_proof_core::crypto::SoftwareIdentity;
+use rust_proof_core::genesis::Genesis;
+use rust_proof_node::config::NodeConfig;
+use rust_proof_node::engine::{NodeEngine, NodeInput};
+use rust_proof_node::store::MemoryStore;
+
+let genesis = Genesis::development();
+let validator = SoftwareIdentity::new(Genesis::development_signing_key());
+let config = NodeConfig { produce_blocks: true, ..NodeConfig::default() };
+
+let mut node = NodeEngine::new(
+    &genesis,
+    Box::new(MemoryStore::new()),
+    Box::new(validator),
+    config,
+)
+.unwrap();
+
+let slot_ms = genesis.params.slot_duration_ms;
+node.step(slot_ms, NodeInput::Tick);
+node.step(2 * slot_ms, NodeInput::Tick);
+assert_eq!(node.status().head_height, 2);
+```
+
+Every call to `step` takes the current time and one input (a timer tick, a
+network event, or a locally submitted transaction) and returns the commands
+to send to the network and the notifications to show. `next_wake_ms` says
+when the next tick is needed.
+
+## What the engine does
+
+**Fork choice.** Blocks above the last finalized block are kept in memory
+as a tree. The head is the highest block; ties go to the earlier slot, then
+to the lower hash. A block is final once it is `finality_depth` blocks below
+the head, and branches that do not descend from it are discarded.
+
+**Storage.** Blocks are written as they are accepted. Every
+`snapshot_interval` finalized blocks the engine stores the full state at
+that block; on restart it loads the snapshot and replays the blocks above
+it. With `block_retention` set, old blocks are deleted, which keeps flash
+usage flat on small devices at the cost of not being able to serve peers
+that sync from genesis.
+
+**Sync.** One block download runs at a time, from the peer that is furthest
+ahead. If a peer announces a block on a fork the node has not seen, the node
+fetches that fork from the last finalized height.
+
+**Transaction pool.** Transactions are queued per sender in sequence order
+and offered to block production by fee. A transaction with the same sender
+and sequence replaces a pending one only if it pays a higher fee. When the
+pool is full the cheapest transaction is evicted. Transactions in blocks
+that lose a reorganisation go back into the pool.
+
+**Block production.** With `produce_blocks` enabled, the node proposes in
+the slots where its identity is the selected validator. The last proposed
+slot is stored before the block leaves the node, so a restart cannot cause a
+second, conflicting proposal for the same slot.
+
+**Slashing.** The engine remembers one signed header per validator and slot.
+A second, different header is evidence of equivocation, and the engine
+submits a slash transaction containing both.
+
+**Misbehaving peers.** A peer that sends an invalid block is disconnected.
+
+## Configuration
+
+`NodeConfig` holds per-node settings: frame and page sizes, block retention,
+snapshot interval, pool capacity and the request timeout. None of them
+affect consensus. `NodeConfig::embedded()` is a starting point for
+constrained devices.
+
+## Limits
+
+- Nodes need a wall clock that is roughly right, because slots are derived
+  from the time since genesis. Blocks more than one slot in the future are
+  ignored.
+- Finality is a local depth rule, not a vote. Two halves of a network that
+  are separated for longer than `finality_depth` blocks will not merge
+  again on their own.
+- A node with `block_retention` set cannot bootstrap a new node from
+  genesis, and there is no state sync yet, so a network needs at least one
+  node that keeps full history.
+
+## License
+
+MIT or Apache-2.0, at your option.

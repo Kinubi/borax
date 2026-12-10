@@ -1,0 +1,802 @@
+//! The node state machine.
+//!
+//! [`NodeEngine`] holds everything a node knows and decides everything a
+//! node does, but performs no I/O of its own apart from the key-value
+//! store. It is driven by calling [`NodeEngine::step`] with the current time
+//! and one [`NodeInput`]; it answers with a list of [`NodeAction`]s for the
+//! caller to carry out. That makes the same engine usable under tokio, on a
+//! bare executor on a microcontroller, or in a single-threaded test that
+//! simulates a whole network.
+
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec::Vec;
+
+use rust_proof_core::chain::build_block;
+use rust_proof_core::crypto::{
+    Hash, Identity, PeerId, PublicKeyBytes, VerifyingKey, verifying_key_to_bytes,
+};
+use rust_proof_core::errors::BlockError;
+use rust_proof_core::genesis::{ChainParams, Genesis};
+use rust_proof_core::models::block::{Block, SignedHeader};
+use rust_proof_core::models::slashing::SlashProof;
+use rust_proof_core::models::transaction::{Transaction, TransactionData};
+use rust_proof_network::driver::{NetworkCommand, NetworkEvent};
+use rust_proof_network::hello::{LocalNode, PeerInfo, PeerRole};
+use rust_proof_network::wire::{
+    AccountInfo, BlocksResponse, ErrorCode, RejectReason, Request, Response, Status,
+};
+
+use crate::chain::{Chain, ChainConfig, ChainError, ImportError};
+use crate::config::NodeConfig;
+use crate::mempool::Mempool;
+use crate::store::KeyValueStore;
+
+/// Room left in a frame for everything around the blocks of a response.
+const FRAME_OVERHEAD: usize = 64;
+
+/// Something that happened, for the engine to react to.
+#[derive(Debug, Clone)]
+pub enum NodeInput {
+    /// Nothing happened except that time passed. Send this when the deadline
+    /// from [`NodeEngine::next_wake_ms`] is reached.
+    Tick,
+    /// An event from a network transport.
+    Network(NetworkEvent),
+    /// A transaction created on this device, for example by a built-in
+    /// wallet.
+    SubmitTransaction(Transaction),
+}
+
+/// Something the engine wants done.
+#[derive(Debug, Clone)]
+pub enum NodeAction {
+    /// Pass this command to the network transport.
+    Network(NetworkCommand),
+    /// Tell whoever is watching. Safe to ignore.
+    Notify(Notification),
+}
+
+/// Progress reports for logs and user interfaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notification {
+    PeerConnected {
+        peer: PeerId,
+        role: PeerRole,
+    },
+    PeerDisconnected {
+        peer: PeerId,
+    },
+    /// The canonical chain has a new tip.
+    HeadChanged {
+        height: u64,
+        slot: u64,
+        hash: Hash,
+        transactions: usize,
+        /// Number of previously canonical blocks this replaced.
+        reverted: usize,
+    },
+    /// This node proposed a block.
+    BlockProduced {
+        height: u64,
+        slot: u64,
+        hash: Hash,
+    },
+    /// A transaction entered the pool.
+    TransactionPooled {
+        id: Hash,
+    },
+    /// A validator was caught signing two blocks for one slot, and a slash
+    /// transaction has been queued.
+    EquivocationDetected {
+        validator: PublicKeyBytes,
+        slot: u64,
+    },
+    /// A peer was dropped for sending something invalid.
+    PeerDropped {
+        peer: PeerId,
+        reason: DropReason,
+    },
+    /// The store failed. The node keeps running but may fall behind.
+    StorageError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropReason {
+    InvalidBlock(BlockError),
+    /// The peer's chain forks from ours below our finalized block.
+    IncompatibleChain,
+    WrongGenesis,
+}
+
+struct Peer {
+    info: PeerInfo,
+    /// The highest block the peer is believed to have.
+    head_height: u64,
+    /// Next height to request while walking the peer's fork from our
+    /// finalized block. `None` when simply extending our head.
+    fork_cursor: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestKind {
+    Status,
+    Blocks,
+}
+
+struct PendingRequest {
+    peer: PeerId,
+    kind: RequestKind,
+    deadline_ms: u64,
+}
+
+enum BlockOutcome {
+    Imported,
+    Known,
+    /// The block is for a slot that has not started yet.
+    Early,
+    UnknownParent,
+    Invalid(BlockError),
+    Failed,
+}
+
+/// A full node: chain, transaction pool, peer bookkeeping and, optionally,
+/// block production.
+pub struct NodeEngine {
+    config: NodeConfig,
+    chain: Chain,
+    mempool: Mempool,
+    identity: Box<dyn Identity + Send>,
+    peers: BTreeMap<PeerId, Peer>,
+    requests: BTreeMap<u64, PendingRequest>,
+    next_request_id: u64,
+    /// First signed header seen per validator and slot, for spotting a
+    /// second, different one.
+    seen_headers: BTreeMap<(PublicKeyBytes, u64), SignedHeader>,
+    reported: BTreeSet<PublicKeyBytes>,
+    last_proposed_slot: Option<u64>,
+    /// Slot and parent for which production was last attempted.
+    last_attempt: Option<(u64, Hash)>,
+    actions: Vec<NodeAction>,
+}
+
+impl NodeEngine {
+    /// Opens (or creates) the chain in `store` and builds a node around it.
+    ///
+    /// `identity` is the node's own key. It signs the network handshake and
+    /// any slashing reports, and, if [`NodeConfig::produce_blocks`] is set
+    /// and the key is staked, the blocks this node proposes.
+    pub fn new(
+        genesis: &Genesis,
+        store: Box<dyn KeyValueStore + Send>,
+        identity: Box<dyn Identity + Send>,
+        config: NodeConfig,
+    ) -> Result<Self, ChainError> {
+        let chain = Chain::open(
+            genesis,
+            store,
+            ChainConfig {
+                snapshot_interval: config
+                    .snapshot_interval
+                    .unwrap_or(genesis.params.finality_depth),
+                block_retention: config.block_retention,
+            },
+        )?;
+        let last_proposed_slot = chain.last_proposed_slot()?;
+
+        Ok(Self {
+            mempool: Mempool::new(config.mempool_capacity),
+            config,
+            chain,
+            identity,
+            peers: BTreeMap::new(),
+            requests: BTreeMap::new(),
+            next_request_id: 1,
+            seen_headers: BTreeMap::new(),
+            reported: BTreeSet::new(),
+            last_proposed_slot,
+            last_attempt: None,
+            actions: Vec::new(),
+        })
+    }
+
+    pub fn chain(&self) -> &Chain {
+        &self.chain
+    }
+
+    /// Shuts the node down and returns its store.
+    pub fn into_store(self) -> Box<dyn KeyValueStore + Send> {
+        self.chain.into_store()
+    }
+
+    pub fn params(&self) -> &ChainParams {
+        self.chain.params()
+    }
+
+    pub fn mempool(&self) -> &Mempool {
+        &self.mempool
+    }
+
+    pub fn identity(&self) -> &dyn Identity {
+        self.identity.as_ref()
+    }
+
+    /// Number of peers that completed the handshake.
+    pub fn peer_count(&self) -> usize {
+        self.peers.len()
+    }
+
+    /// What network transports should announce about this node in the
+    /// handshake.
+    pub fn local_node(&self) -> LocalNode {
+        LocalNode {
+            genesis_hash: self.chain.genesis_hash(),
+            role: PeerRole::Node,
+            max_frame_len: self.config.max_frame_len,
+            max_blocks_per_response: self.config.max_blocks_per_response,
+        }
+    }
+
+    /// This node's view of the chain, as sent to peers.
+    pub fn status(&self) -> Status {
+        let head = self.chain.head();
+        Status {
+            genesis_hash: self.chain.genesis_hash(),
+            head_height: head.height,
+            head_hash: self.chain.head_hash(),
+            head_slot: head.slot,
+            finalized_height: self.chain.finalized().height,
+            earliest_height: self.chain.earliest_height(),
+        }
+    }
+
+    /// Balances of `key` at the current head.
+    pub fn account(&self, key: &VerifyingKey) -> AccountInfo {
+        let key = verifying_key_to_bytes(key);
+        let account = self.chain.head_state().account(&key);
+        AccountInfo {
+            balance: account.balance,
+            nonce: account.nonce,
+            pending_nonce: self.mempool.pending_nonce(&key, account.nonce),
+            stake: account.stake,
+            unstaking: account
+                .unstaking
+                .iter()
+                .fold(0u64, |total, request| total.saturating_add(request.amount)),
+            height: self.chain.head().height,
+        }
+    }
+
+    /// The unix time in milliseconds at which [`NodeInput::Tick`] should
+    /// next be delivered, if nothing else happens first.
+    pub fn next_wake_ms(&self, now_ms: u64) -> Option<u64> {
+        let mut wake = self.requests.values().map(|r| r.deadline_ms).min();
+
+        if self.config.produce_blocks {
+            let params = self.chain.params();
+            let next_slot_start = match params.slot_at(now_ms) {
+                Some(slot) => params.slot_start_ms(slot + 1),
+                None => params.genesis_time_ms,
+            };
+            wake = Some(wake.map_or(next_slot_start, |w| w.min(next_slot_start)));
+        }
+        wake
+    }
+
+    /// Advances the node. `now_ms` is unix time in milliseconds.
+    pub fn step(&mut self, now_ms: u64, input: NodeInput) -> Vec<NodeAction> {
+        match input {
+            NodeInput::Tick => {}
+            NodeInput::Network(event) => self.on_network(now_ms, event),
+            NodeInput::SubmitTransaction(transaction) => {
+                let _ = self.accept_transaction(None, transaction);
+            }
+        }
+
+        self.expire_requests(now_ms);
+        self.continue_sync(now_ms);
+        self.maybe_produce(now_ms);
+        core::mem::take(&mut self.actions)
+    }
+
+    fn on_network(&mut self, now_ms: u64, event: NetworkEvent) {
+        match event {
+            NetworkEvent::PeerConnected { info } => {
+                let peer = info.peer;
+                let role = info.role;
+                self.peers.insert(
+                    peer,
+                    Peer {
+                        info,
+                        head_height: 0,
+                        fork_cursor: None,
+                    },
+                );
+                self.notify(Notification::PeerConnected { peer, role });
+                if role == PeerRole::Node {
+                    self.send_request(now_ms, peer, RequestKind::Status, Request::Status);
+                }
+            }
+            NetworkEvent::PeerDisconnected { peer } => self.forget_peer(peer),
+            NetworkEvent::Request { peer, id, request } => {
+                if self.peers.contains_key(&peer) {
+                    self.on_request(now_ms, peer, id, request);
+                }
+            }
+            NetworkEvent::Response { peer, id, response } => {
+                let known = self
+                    .requests
+                    .get(&id)
+                    .is_some_and(|pending| pending.peer == peer);
+                if known && let Some(pending) = self.requests.remove(&id) {
+                    self.on_response(now_ms, peer, pending.kind, response);
+                }
+            }
+            NetworkEvent::RequestFailed { peer, id } => {
+                if self
+                    .requests
+                    .get(&id)
+                    .is_some_and(|pending| pending.peer == peer)
+                {
+                    self.requests.remove(&id);
+                }
+            }
+        }
+    }
+
+    fn on_request(&mut self, now_ms: u64, peer: PeerId, id: u64, request: Request) {
+        let response = match request {
+            Request::Status => Response::Status(self.status()),
+            Request::Blocks {
+                from_height,
+                to_height,
+            } => self.serve_blocks(&peer, from_height, to_height),
+            Request::AnnounceBlock(block) => {
+                self.respond(peer, id, Response::Ack);
+                self.on_announced_block(now_ms, peer, block);
+                return;
+            }
+            Request::AnnounceTransaction(transaction) => {
+                self.respond(peer, id, Response::Ack);
+                let _ = self.accept_transaction(Some(peer), transaction);
+                return;
+            }
+            Request::Account { key } => Response::Account(self.account(&key)),
+            Request::SubmitTransaction(transaction) => {
+                match self.accept_transaction(Some(peer), transaction) {
+                    Ok(id) => Response::TransactionAccepted(id),
+                    Err(reason) => Response::TransactionRejected(reason),
+                }
+            }
+        };
+        self.respond(peer, id, response);
+    }
+
+    fn serve_blocks(&mut self, peer: &PeerId, from_height: u64, to_height: u64) -> Response {
+        if from_height > to_height {
+            return Response::Error(ErrorCode::BadRequest);
+        }
+        let (peer_blocks, peer_frame) = self.peers.get(peer).map_or((u16::MAX, u32::MAX), |peer| {
+            (peer.info.max_blocks_per_response, peer.info.max_frame_len)
+        });
+        let max_blocks = peer_blocks.min(self.config.max_blocks_per_response).max(1) as usize;
+        let max_bytes =
+            (peer_frame.min(self.config.max_frame_len) as usize).saturating_sub(FRAME_OVERHEAD);
+
+        match self
+            .chain
+            .canonical_blocks(from_height, to_height, max_blocks, max_bytes)
+        {
+            Ok(blocks) => Response::Blocks(BlocksResponse {
+                blocks,
+                head_height: self.chain.head().height,
+            }),
+            Err(_) => {
+                self.notify(Notification::StorageError);
+                Response::Blocks(BlocksResponse {
+                    blocks: Vec::new(),
+                    head_height: self.chain.head().height,
+                })
+            }
+        }
+    }
+
+    fn on_response(&mut self, now_ms: u64, peer: PeerId, kind: RequestKind, response: Response) {
+        match (kind, response) {
+            (RequestKind::Status, Response::Status(status)) => {
+                if status.genesis_hash != self.chain.genesis_hash() {
+                    self.drop_peer(peer, DropReason::WrongGenesis);
+                    return;
+                }
+                if let Some(entry) = self.peers.get_mut(&peer) {
+                    entry.head_height = status.head_height;
+                }
+            }
+            (RequestKind::Blocks, Response::Blocks(response)) => {
+                self.on_blocks(now_ms, peer, response);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_blocks(&mut self, now_ms: u64, peer: PeerId, response: BlocksResponse) {
+        let Some(entry) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        entry.head_height = response.head_height;
+        let walking_fork = entry.fork_cursor.is_some();
+
+        if response.blocks.is_empty() {
+            // The peer cannot serve this range, typically because it pruned
+            // it. Stop asking this peer.
+            entry.head_height = 0;
+            entry.fork_cursor = None;
+            return;
+        }
+
+        for block in response.blocks {
+            let height = block.header.height;
+            match self.receive_block(now_ms, Some(peer), block) {
+                BlockOutcome::Imported | BlockOutcome::Known => {
+                    if let Some(entry) = self.peers.get_mut(&peer)
+                        && entry.fork_cursor.is_some()
+                    {
+                        entry.fork_cursor = Some(height + 1);
+                    }
+                }
+                BlockOutcome::UnknownParent => {
+                    if walking_fork {
+                        // Even from our finalized block the peer's chain
+                        // does not connect.
+                        self.drop_peer(peer, DropReason::IncompatibleChain);
+                    } else if let Some(entry) = self.peers.get_mut(&peer) {
+                        entry.fork_cursor = Some(self.chain.finalized().height + 1);
+                    }
+                    return;
+                }
+                BlockOutcome::Invalid(error) => {
+                    self.drop_peer(peer, DropReason::InvalidBlock(error));
+                    return;
+                }
+                BlockOutcome::Early | BlockOutcome::Failed => {
+                    if let Some(entry) = self.peers.get_mut(&peer) {
+                        entry.head_height = 0;
+                        entry.fork_cursor = None;
+                    }
+                    return;
+                }
+            }
+        }
+
+        if let Some(entry) = self.peers.get_mut(&peer)
+            && entry
+                .fork_cursor
+                .is_some_and(|cursor| cursor > entry.head_height)
+        {
+            entry.fork_cursor = None;
+        }
+    }
+
+    fn on_announced_block(&mut self, now_ms: u64, peer: PeerId, block: Block) {
+        let height = block.header.height;
+        match self.receive_block(now_ms, Some(peer), block) {
+            BlockOutcome::UnknownParent => {
+                let head_height = self.chain.head().height;
+                let finalized_height = self.chain.finalized().height;
+                if let Some(entry) = self.peers.get_mut(&peer) {
+                    entry.head_height = entry.head_height.max(height);
+                    // A block at or below our next height with a parent we
+                    // do not have is on another fork: fetch that fork.
+                    if height <= head_height + 1
+                        && height > finalized_height
+                        && entry.fork_cursor.is_none()
+                    {
+                        entry.fork_cursor = Some(finalized_height + 1);
+                    }
+                }
+            }
+            BlockOutcome::Invalid(error) => {
+                self.drop_peer(peer, DropReason::InvalidBlock(error));
+            }
+            _ => {}
+        }
+    }
+
+    /// Validates a block from the network or from local production and, if
+    /// it is new, adds it to the chain and passes it on.
+    fn receive_block(&mut self, now_ms: u64, source: Option<PeerId>, block: Block) -> BlockOutcome {
+        let hash = block.hash();
+        if self.chain.contains(&hash) {
+            return BlockOutcome::Known;
+        }
+
+        // Allow one slot of clock disagreement between nodes.
+        let params = self.chain.params();
+        let earliest_acceptable = params
+            .slot_start_ms(block.header.slot)
+            .saturating_sub(params.slot_duration_ms);
+        if now_ms < earliest_acceptable {
+            return BlockOutcome::Early;
+        }
+
+        if block.verify_signature().is_ok() {
+            self.watch_for_equivocation(&block);
+        }
+
+        match self.chain.import(block.clone()) {
+            Ok(imported) => {
+                if imported.became_head {
+                    for reverted in &imported.reverted {
+                        for transaction in &reverted.transactions {
+                            let _ = self.mempool.add(
+                                self.chain.params(),
+                                self.chain.head_state(),
+                                transaction.clone(),
+                            );
+                        }
+                    }
+                    self.mempool.prune(self.chain.head_state());
+                    self.prune_seen_headers();
+
+                    let head = self.chain.head();
+                    let notification = Notification::HeadChanged {
+                        height: head.height,
+                        slot: head.slot,
+                        hash: imported.hash,
+                        transactions: block.transactions.len(),
+                        reverted: imported.reverted.len(),
+                    };
+                    self.notify(notification);
+                }
+                self.announce(source, Request::AnnounceBlock(block));
+                BlockOutcome::Imported
+            }
+            Err(ImportError::Duplicate) => BlockOutcome::Known,
+            Err(ImportError::UnknownParent) => BlockOutcome::UnknownParent,
+            Err(ImportError::Invalid(error)) => BlockOutcome::Invalid(error),
+            Err(ImportError::Store(_)) => {
+                self.notify(Notification::StorageError);
+                BlockOutcome::Failed
+            }
+        }
+    }
+
+    fn accept_transaction(
+        &mut self,
+        source: Option<PeerId>,
+        transaction: Transaction,
+    ) -> Result<Hash, RejectReason> {
+        let id = self.mempool.add(
+            self.chain.params(),
+            self.chain.head_state(),
+            transaction.clone(),
+        )?;
+        self.notify(Notification::TransactionPooled { id });
+        self.announce(source, Request::AnnounceTransaction(transaction));
+        Ok(id)
+    }
+
+    /// Remembers one signed header per active validator and slot. A second,
+    /// different header for the same pair is proof of equivocation.
+    fn watch_for_equivocation(&mut self, block: &Block) {
+        let Some(signed) = block.signed_header() else {
+            return;
+        };
+        let validator = verifying_key_to_bytes(&signed.header.validator);
+        let is_validator = self
+            .chain
+            .head_state()
+            .validators
+            .iter()
+            .any(|v| v.key == validator);
+        if !is_validator || self.reported.contains(&validator) {
+            return;
+        }
+
+        let slot = signed.header.slot;
+        let key = (validator, slot);
+        let Some(first) = self.seen_headers.get(&key) else {
+            self.seen_headers.insert(key, signed);
+            return;
+        };
+        if first.header.hash() == signed.header.hash() {
+            return;
+        }
+
+        let proof = SlashProof {
+            first: first.clone(),
+            second: signed,
+        };
+        self.reported.insert(validator);
+        self.notify(Notification::EquivocationDetected { validator, slot });
+
+        let own_key = self.identity.public_key_bytes();
+        let nonce = self.chain.head_state().account(&own_key).nonce;
+        let sequence = self.mempool.pending_nonce(&own_key, nonce);
+        if let Ok(transaction) = Transaction::sign(
+            self.identity.as_ref(),
+            self.chain.params().chain_id,
+            TransactionData::Slash {
+                proof: Box::new(proof),
+            },
+            sequence,
+            0,
+        ) {
+            let _ = self.accept_transaction(None, transaction);
+        }
+    }
+
+    fn prune_seen_headers(&mut self) {
+        let params = self.chain.params();
+        let horizon = self
+            .chain
+            .head()
+            .slot
+            .saturating_sub(params.epoch_length.saturating_mul(2));
+        self.seen_headers.retain(|(_, slot), _| *slot >= horizon);
+    }
+
+    /// Keeps at most one block download running, from whichever peer is
+    /// furthest ahead.
+    fn continue_sync(&mut self, now_ms: u64) {
+        if self
+            .requests
+            .values()
+            .any(|pending| pending.kind == RequestKind::Blocks)
+        {
+            return;
+        }
+
+        let head_height = self.chain.head().height;
+        let best = self
+            .peers
+            .iter()
+            .filter(|(_, peer)| peer.info.role == PeerRole::Node)
+            .filter(|(_, peer)| peer.head_height > head_height || peer.fork_cursor.is_some())
+            .max_by_key(|(_, peer)| peer.head_height)
+            .map(|(id, peer)| (*id, peer.fork_cursor, peer.info.max_blocks_per_response));
+        let Some((peer, fork_cursor, peer_page)) = best else {
+            return;
+        };
+
+        let page = peer_page.min(self.config.max_blocks_per_response).max(1) as u64;
+        let from_height = fork_cursor.unwrap_or(head_height + 1);
+        let request = Request::Blocks {
+            from_height,
+            to_height: from_height + page - 1,
+        };
+        self.send_request(now_ms, peer, RequestKind::Blocks, request);
+    }
+
+    fn maybe_produce(&mut self, now_ms: u64) {
+        if !self.config.produce_blocks {
+            return;
+        }
+        // Do not build on a head that is about to be replaced.
+        if self
+            .requests
+            .values()
+            .any(|pending| pending.kind == RequestKind::Blocks)
+        {
+            return;
+        }
+
+        let Some(slot) = self.chain.params().slot_at(now_ms) else {
+            return;
+        };
+        if slot <= self.chain.head().slot || self.last_proposed_slot.is_some_and(|s| slot <= s) {
+            return;
+        }
+        let attempt = (slot, self.chain.head_hash());
+        if self.last_attempt == Some(attempt) {
+            return;
+        }
+        self.last_attempt = Some(attempt);
+
+        let built = match build_block(
+            self.chain.params(),
+            self.chain.head(),
+            self.chain.head_state(),
+            slot,
+            self.mempool.candidates(),
+            self.identity.as_ref(),
+        ) {
+            Ok(built) => built,
+            // Most of the time it is simply someone else's slot.
+            Err(_) => return,
+        };
+
+        // Record the slot before the block can leave the node.
+        if self.chain.record_proposal(slot).is_err() {
+            self.notify(Notification::StorageError);
+            return;
+        }
+        self.last_proposed_slot = Some(slot);
+
+        let block = built.block;
+        let (height, hash) = (block.header.height, block.hash());
+        if matches!(
+            self.receive_block(now_ms, None, block),
+            BlockOutcome::Imported
+        ) {
+            self.notify(Notification::BlockProduced { height, slot, hash });
+        }
+    }
+
+    fn expire_requests(&mut self, now_ms: u64) {
+        self.requests
+            .retain(|_, pending| pending.deadline_ms > now_ms);
+    }
+
+    fn send_request(&mut self, now_ms: u64, peer: PeerId, kind: RequestKind, request: Request) {
+        let id = self.allocate_request_id();
+        self.requests.insert(
+            id,
+            PendingRequest {
+                peer,
+                kind,
+                deadline_ms: now_ms.saturating_add(self.config.request_timeout_ms),
+            },
+        );
+        self.actions
+            .push(NodeAction::Network(NetworkCommand::Request {
+                peer,
+                id,
+                request,
+            }));
+    }
+
+    /// Sends `request` to every node peer except `source`. Replies are not
+    /// tracked.
+    fn announce(&mut self, source: Option<PeerId>, request: Request) {
+        let targets: Vec<PeerId> = self
+            .peers
+            .iter()
+            .filter(|(id, peer)| peer.info.role == PeerRole::Node && Some(**id) != source)
+            .map(|(id, _)| *id)
+            .collect();
+        for peer in targets {
+            let id = self.allocate_request_id();
+            self.actions
+                .push(NodeAction::Network(NetworkCommand::Request {
+                    peer,
+                    id,
+                    request: request.clone(),
+                }));
+        }
+    }
+
+    fn allocate_request_id(&mut self) -> u64 {
+        let id = self.next_request_id;
+        self.next_request_id = self.next_request_id.wrapping_add(1);
+        id
+    }
+
+    fn respond(&mut self, peer: PeerId, id: u64, response: Response) {
+        self.actions
+            .push(NodeAction::Network(NetworkCommand::Respond {
+                peer,
+                id,
+                response,
+            }));
+    }
+
+    fn drop_peer(&mut self, peer: PeerId, reason: DropReason) {
+        self.notify(Notification::PeerDropped { peer, reason });
+        self.actions
+            .push(NodeAction::Network(NetworkCommand::Disconnect { peer }));
+        self.peers.remove(&peer);
+        self.requests.retain(|_, pending| pending.peer != peer);
+    }
+
+    fn forget_peer(&mut self, peer: PeerId) {
+        if self.peers.remove(&peer).is_some() {
+            self.requests.retain(|_, pending| pending.peer != peer);
+            self.notify(Notification::PeerDisconnected { peer });
+        }
+    }
+
+    fn notify(&mut self, notification: Notification) {
+        self.actions.push(NodeAction::Notify(notification));
+    }
+}

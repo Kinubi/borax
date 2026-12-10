@@ -1,0 +1,839 @@
+//! End-to-end tests that run several engines against a simulated network.
+
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::vec;
+use alloc::vec::Vec;
+
+use rust_proof_core::chain::build_block;
+use rust_proof_core::crypto::{Identity, PeerId, SoftwareIdentity};
+use rust_proof_core::genesis::{Genesis, GenesisAccount};
+use rust_proof_core::models::block::Block;
+use rust_proof_core::models::transaction::{Transaction, TransactionData};
+use rust_proof_network::driver::{NetworkCommand, NetworkEvent};
+use rust_proof_network::hello::{PeerInfo, PeerRole};
+use rust_proof_network::wire::{RejectReason, Request, Response};
+
+use crate::config::NodeConfig;
+use crate::engine::{DropReason, NodeAction, NodeEngine, NodeInput, Notification};
+use crate::store::{KeyValueStore, MemoryStore};
+
+struct SimNode {
+    engine: NodeEngine,
+    peer: PeerId,
+    notifications: Vec<Notification>,
+}
+
+/// A fake network: routes commands between engines instantly and in order.
+struct Sim {
+    genesis: Genesis,
+    nodes: Vec<SimNode>,
+    links: BTreeSet<(usize, usize)>,
+    now_ms: u64,
+    /// Driver-side request id to (requesting node, its own id).
+    inflight: BTreeMap<u64, (usize, u64)>,
+    next_id: u64,
+    queue: VecDeque<(usize, NodeInput)>,
+    /// Responses seen by nodes that are plain clients in a test.
+    disconnects: Vec<(usize, PeerId)>,
+}
+
+fn identity(seed: u8) -> SoftwareIdentity {
+    SoftwareIdentity::from_bytes(&[seed; 32]).unwrap()
+}
+
+fn dev_validator() -> SoftwareIdentity {
+    SoftwareIdentity::new(Genesis::development_signing_key())
+}
+
+fn producing() -> NodeConfig {
+    NodeConfig {
+        produce_blocks: true,
+        ..NodeConfig::default()
+    }
+}
+
+impl Sim {
+    fn new(genesis: Genesis) -> Self {
+        Self {
+            genesis,
+            nodes: Vec::new(),
+            links: BTreeSet::new(),
+            now_ms: 0,
+            inflight: BTreeMap::new(),
+            next_id: 1_000_000,
+            queue: VecDeque::new(),
+            disconnects: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, identity: SoftwareIdentity, config: NodeConfig) -> usize {
+        self.add_with_store(identity, config, Box::new(MemoryStore::new()))
+    }
+
+    fn add_with_store(
+        &mut self,
+        identity: SoftwareIdentity,
+        config: NodeConfig,
+        store: Box<dyn KeyValueStore + Send>,
+    ) -> usize {
+        let peer = identity.peer_id();
+        let engine = NodeEngine::new(&self.genesis, store, Box::new(identity), config).unwrap();
+        self.nodes.push(SimNode {
+            engine,
+            peer,
+            notifications: Vec::new(),
+        });
+        self.nodes.len() - 1
+    }
+
+    fn info(&self, index: usize, role: PeerRole) -> PeerInfo {
+        let local = self.nodes[index].engine.local_node();
+        PeerInfo {
+            peer: self.nodes[index].peer,
+            public_key: self.nodes[index].engine.identity().verifying_key(),
+            role,
+            max_frame_len: local.max_frame_len,
+            max_blocks_per_response: local.max_blocks_per_response,
+        }
+    }
+
+    fn link(a: usize, b: usize) -> (usize, usize) {
+        (a.min(b), a.max(b))
+    }
+
+    fn connect(&mut self, a: usize, b: usize) {
+        self.links.insert(Self::link(a, b));
+        let info_a = self.info(a, PeerRole::Node);
+        let info_b = self.info(b, PeerRole::Node);
+        self.queue.push_back((
+            a,
+            NodeInput::Network(NetworkEvent::PeerConnected { info: info_b }),
+        ));
+        self.queue.push_back((
+            b,
+            NodeInput::Network(NetworkEvent::PeerConnected { info: info_a }),
+        ));
+        self.run();
+    }
+
+    fn disconnect(&mut self, a: usize, b: usize) {
+        if self.links.remove(&Self::link(a, b)) {
+            let (peer_a, peer_b) = (self.nodes[a].peer, self.nodes[b].peer);
+            self.queue.push_back((
+                a,
+                NodeInput::Network(NetworkEvent::PeerDisconnected { peer: peer_b }),
+            ));
+            self.queue.push_back((
+                b,
+                NodeInput::Network(NetworkEvent::PeerDisconnected { peer: peer_a }),
+            ));
+            self.run();
+        }
+    }
+
+    fn index_of(&self, peer: &PeerId) -> Option<usize> {
+        self.nodes.iter().position(|node| node.peer == *peer)
+    }
+
+    fn input(&mut self, index: usize, input: NodeInput) {
+        self.queue.push_back((index, input));
+        self.run();
+    }
+
+    fn run(&mut self) {
+        while let Some((index, input)) = self.queue.pop_front() {
+            let actions = self.nodes[index].engine.step(self.now_ms, input);
+            for action in actions {
+                match action {
+                    NodeAction::Notify(notification) => {
+                        self.nodes[index].notifications.push(notification);
+                    }
+                    NodeAction::Network(command) => self.route(index, command),
+                }
+            }
+        }
+    }
+
+    fn route(&mut self, from: usize, command: NetworkCommand) {
+        let from_peer = self.nodes[from].peer;
+        match command {
+            NetworkCommand::Request { peer, id, request } => {
+                let target = self
+                    .index_of(&peer)
+                    .filter(|to| self.links.contains(&Self::link(from, *to)));
+                match target {
+                    Some(to) => {
+                        let driver_id = self.next_id;
+                        self.next_id += 1;
+                        self.inflight.insert(driver_id, (from, id));
+                        self.queue.push_back((
+                            to,
+                            NodeInput::Network(NetworkEvent::Request {
+                                peer: from_peer,
+                                id: driver_id,
+                                request,
+                            }),
+                        ));
+                    }
+                    None => self.queue.push_back((
+                        from,
+                        NodeInput::Network(NetworkEvent::RequestFailed { peer, id }),
+                    )),
+                }
+            }
+            NetworkCommand::Respond { id, response, .. } => {
+                if let Some((requester, original_id)) = self.inflight.remove(&id) {
+                    self.queue.push_back((
+                        requester,
+                        NodeInput::Network(NetworkEvent::Response {
+                            peer: from_peer,
+                            id: original_id,
+                            response,
+                        }),
+                    ));
+                }
+            }
+            NetworkCommand::Disconnect { peer } => {
+                self.disconnects.push((from, peer));
+                if let Some(to) = self.index_of(&peer) {
+                    self.disconnect(from, to);
+                }
+            }
+        }
+    }
+
+    /// Moves time to the start of `slot` and ticks every node.
+    fn slot(&mut self, slot: u64) {
+        self.now_ms = self.genesis.params.slot_start_ms(slot);
+        for index in 0..self.nodes.len() {
+            self.queue.push_back((index, NodeInput::Tick));
+        }
+        self.run();
+    }
+
+    fn slots(&mut self, range: core::ops::RangeInclusive<u64>) {
+        for slot in range {
+            self.slot(slot);
+        }
+    }
+
+    fn height(&self, index: usize) -> u64 {
+        self.nodes[index].engine.status().head_height
+    }
+
+    fn head(&self, index: usize) -> [u8; 32] {
+        self.nodes[index].engine.status().head_hash
+    }
+
+    /// Sends a request to `to` as if from a connected client and returns
+    /// the answer.
+    fn ask(&mut self, to: usize, client: &SoftwareIdentity, request: Request) -> Response {
+        let info = PeerInfo {
+            peer: client.peer_id(),
+            public_key: client.verifying_key(),
+            role: PeerRole::Client,
+            max_frame_len: 64 * 1024,
+            max_blocks_per_response: 16,
+        };
+        let peer = info.peer;
+        let mut actions = self.nodes[to].engine.step(
+            self.now_ms,
+            NodeInput::Network(NetworkEvent::PeerConnected { info }),
+        );
+        actions.extend(self.nodes[to].engine.step(
+            self.now_ms,
+            NodeInput::Network(NetworkEvent::Request {
+                peer,
+                id: 7,
+                request,
+            }),
+        ));
+
+        let mut answer = None;
+        for action in actions {
+            match action {
+                NodeAction::Network(NetworkCommand::Respond {
+                    peer: p,
+                    id: 7,
+                    response,
+                }) if p == peer => {
+                    answer = Some(response);
+                }
+                NodeAction::Network(NetworkCommand::Request { peer: p, .. }) if p == peer => {
+                    panic!("nodes must not send requests to clients");
+                }
+                NodeAction::Network(command) => self.route(to, command),
+                NodeAction::Notify(notification) => {
+                    self.nodes[to].notifications.push(notification);
+                }
+            }
+        }
+        self.run();
+        self.input(
+            to,
+            NodeInput::Network(NetworkEvent::PeerDisconnected { peer }),
+        );
+        answer.expect("node answered the client")
+    }
+}
+
+fn transfer(
+    genesis: &Genesis,
+    sender: &SoftwareIdentity,
+    receiver: &SoftwareIdentity,
+    amount: u64,
+    sequence: u64,
+    fee: u64,
+) -> Transaction {
+    Transaction::sign(
+        sender,
+        genesis.params.chain_id,
+        TransactionData::Transfer {
+            receiver: receiver.verifying_key(),
+            amount,
+        },
+        sequence,
+        fee,
+    )
+    .unwrap()
+}
+
+/// A genesis with two equally staked validators and a short finality window.
+fn two_validator_genesis(a: &SoftwareIdentity, b: &SoftwareIdentity) -> Genesis {
+    let mut genesis = Genesis::development();
+    genesis.params.finality_depth = 64;
+    genesis.accounts = vec![
+        GenesisAccount {
+            key: a.verifying_key(),
+            balance: 10_000,
+            stake: 50_000,
+        },
+        GenesisAccount {
+            key: b.verifying_key(),
+            balance: 10_000,
+            stake: 50_000,
+        },
+    ];
+    genesis
+}
+
+#[test]
+fn validator_produces_and_follower_follows() {
+    let mut sim = Sim::new(Genesis::development());
+    let validator = sim.add(dev_validator(), producing());
+    let follower = sim.add(identity(2), NodeConfig::default());
+    sim.connect(validator, follower);
+
+    sim.slots(1..=5);
+
+    assert_eq!(sim.height(validator), 5);
+    assert_eq!(sim.height(follower), 5);
+    assert_eq!(sim.head(validator), sim.head(follower));
+    assert!(
+        sim.nodes[validator]
+            .notifications
+            .iter()
+            .any(|n| matches!(n, Notification::BlockProduced { height: 5, .. }))
+    );
+}
+
+#[test]
+fn ticking_twice_in_one_slot_produces_one_block() {
+    let mut sim = Sim::new(Genesis::development());
+    let validator = sim.add(dev_validator(), producing());
+    sim.slot(1);
+    sim.slot(1);
+    sim.now_ms += 1;
+    sim.input(validator, NodeInput::Tick);
+    assert_eq!(sim.height(validator), 1);
+}
+
+#[test]
+fn late_joiner_syncs_in_pages() {
+    let mut sim = Sim::new(Genesis::development());
+    let validator = sim.add(dev_validator(), producing());
+    sim.slots(1..=23);
+
+    let small_pages = NodeConfig {
+        max_blocks_per_response: 4,
+        ..NodeConfig::default()
+    };
+    let joiner = sim.add(identity(3), small_pages);
+    sim.connect(validator, joiner);
+
+    assert_eq!(sim.height(joiner), 23);
+    assert_eq!(sim.head(joiner), sim.head(validator));
+}
+
+#[test]
+fn blocks_relay_across_a_middle_node() {
+    // validator -- relay -- edge: the edge never talks to the validator.
+    let mut sim = Sim::new(Genesis::development());
+    let validator = sim.add(dev_validator(), producing());
+    let relay = sim.add(identity(4), NodeConfig::default());
+    let edge = sim.add(identity(5), NodeConfig::default());
+    sim.connect(validator, relay);
+    sim.connect(relay, edge);
+
+    sim.slots(1..=3);
+    assert_eq!(sim.height(edge), 3);
+
+    // A transaction submitted at the edge reaches the validator and is
+    // included in the next block.
+    let genesis = sim.genesis.clone();
+    let tx = transfer(&genesis, &dev_validator(), &identity(9), 250, 0, 3);
+    sim.input(edge, NodeInput::SubmitTransaction(tx));
+    assert_eq!(sim.nodes[validator].engine.mempool().len(), 1);
+
+    sim.slot(4);
+    for node in [validator, relay, edge] {
+        let engine = &sim.nodes[node].engine;
+        assert_eq!(engine.account(&identity(9).verifying_key()).balance, 250);
+        assert!(engine.mempool().is_empty());
+    }
+}
+
+#[test]
+fn clients_can_query_and_submit() {
+    let mut sim = Sim::new(Genesis::development());
+    let node = sim.add(dev_validator(), producing());
+    sim.slot(1);
+
+    let genesis = sim.genesis.clone();
+    let wallet = identity(20);
+    let validator = dev_validator();
+
+    let Response::Status(status) = sim.ask(node, &wallet, Request::Status) else {
+        panic!("expected status");
+    };
+    assert_eq!(status.head_height, 1);
+    assert_eq!(status.genesis_hash, genesis.block().hash());
+
+    let tx = transfer(&genesis, &validator, &wallet, 500, 0, 1);
+    let id = tx.id();
+    assert_eq!(
+        sim.ask(node, &wallet, Request::SubmitTransaction(tx.clone())),
+        Response::TransactionAccepted(id)
+    );
+    assert_eq!(
+        sim.ask(node, &wallet, Request::SubmitTransaction(tx)),
+        Response::TransactionRejected(RejectReason::Duplicate)
+    );
+
+    // The pool counts towards the nonce a wallet should use next.
+    let Response::Account(info) = sim.ask(
+        node,
+        &wallet,
+        Request::Account {
+            key: validator.verifying_key(),
+        },
+    ) else {
+        panic!("expected account");
+    };
+    assert_eq!((info.nonce, info.pending_nonce), (0, 1));
+
+    let broke = transfer(&genesis, &wallet, &validator, 1, 0, 0);
+    assert_eq!(
+        sim.ask(node, &wallet, Request::SubmitTransaction(broke)),
+        Response::TransactionRejected(RejectReason::InsufficientBalance)
+    );
+
+    sim.slot(2);
+    let Response::Account(info) = sim.ask(
+        node,
+        &wallet,
+        Request::Account {
+            key: wallet.verifying_key(),
+        },
+    ) else {
+        panic!("expected account");
+    };
+    assert_eq!(info.balance, 500);
+}
+
+#[test]
+fn node_restarts_from_its_store() {
+    let mut sim = Sim::new(Genesis::development());
+    let validator = sim.add(dev_validator(), producing());
+    // Past the finality depth of 32, so a snapshot anchor has been written.
+    sim.slots(1..=70);
+    let head = sim.head(validator);
+    let root = sim.nodes[validator].engine.chain().head().state_root;
+
+    let node = sim.nodes.remove(validator);
+    let store = node.engine.into_store();
+    let restarted = sim.add_with_store(dev_validator(), producing(), store);
+
+    assert_eq!(sim.height(restarted), 70);
+    assert_eq!(sim.head(restarted), head);
+    assert_eq!(
+        sim.nodes[restarted]
+            .engine
+            .chain()
+            .head_state()
+            .state_root(),
+        root
+    );
+
+    // The restarted validator must not propose a second block for slot 70.
+    sim.slot(70);
+    assert_eq!(sim.height(restarted), 70);
+    sim.slot(71);
+    assert_eq!(sim.height(restarted), 71);
+}
+
+#[test]
+fn store_rejects_a_different_genesis() {
+    let mut sim = Sim::new(Genesis::development());
+    let node = sim.add(dev_validator(), producing());
+    let store = sim.nodes.remove(node).engine.into_store();
+
+    let mut other = Genesis::development();
+    other.params.chain_id += 1;
+    let result = NodeEngine::new(
+        &other,
+        store,
+        Box::new(dev_validator()),
+        NodeConfig::default(),
+    );
+    assert!(matches!(
+        result,
+        Err(crate::chain::ChainError::GenesisMismatch)
+    ));
+}
+
+#[test]
+fn memory_and_storage_stay_bounded_with_retention() {
+    let mut genesis = Genesis::development();
+    genesis.params.finality_depth = 4;
+    let mut sim = Sim::new(genesis);
+    let config = NodeConfig {
+        produce_blocks: true,
+        block_retention: Some(8),
+        ..NodeConfig::default()
+    };
+    let validator = sim.add(dev_validator(), config.clone());
+    sim.slots(1..=60);
+
+    let chain = sim.nodes[validator].engine.chain();
+    assert_eq!(chain.finalized().height, 56);
+    assert_eq!(
+        chain.tree_len(),
+        5,
+        "only the unfinalized window is in memory"
+    );
+    assert!(chain.earliest_height() >= 48);
+    assert!(
+        chain
+            .canonical_blocks(1, 5, 16, usize::MAX)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        chain
+            .canonical_blocks(57, 60, 16, usize::MAX)
+            .unwrap()
+            .len(),
+        4
+    );
+
+    // The pruned node still restarts.
+    let head = sim.head(validator);
+    let store = sim.nodes.remove(validator).engine.into_store();
+    let restarted = sim.add_with_store(dev_validator(), config, store);
+    assert_eq!(sim.head(restarted), head);
+}
+
+#[test]
+fn stored_block_count_is_bounded() {
+    let mut genesis = Genesis::development();
+    genesis.params.finality_depth = 4;
+    let config = NodeConfig {
+        produce_blocks: true,
+        block_retention: Some(8),
+        ..NodeConfig::default()
+    };
+    let mut engine = NodeEngine::new(
+        &genesis,
+        Box::new(MemoryStore::new()),
+        Box::new(dev_validator()),
+        config,
+    )
+    .unwrap();
+    for slot in 1..=200u64 {
+        engine.step(genesis.params.slot_start_ms(slot), NodeInput::Tick);
+    }
+    assert_eq!(engine.status().head_height, 200);
+
+    // Count what is left by probing the canonical index.
+    let chain = engine.chain();
+    let kept = (0..=200u64)
+        .filter(|height| chain.canonical_hash(*height).unwrap().is_some())
+        .count();
+    assert!(kept <= 14, "kept {kept} canonical blocks");
+}
+
+#[test]
+fn partitioned_validators_converge_after_reconnecting() {
+    let (a, b) = (identity(31), identity(32));
+    let mut sim = Sim::new(two_validator_genesis(&a, &b));
+    let node_a = sim.add(a, producing());
+    let node_b = sim.add(b, producing());
+
+    // Apart, each extends its own chain in the slots it owns.
+    sim.slots(1..=12);
+    assert!(sim.height(node_a) > 0 && sim.height(node_b) > 0);
+    assert_ne!(sim.head(node_a), sim.head(node_b));
+
+    sim.connect(node_a, node_b);
+    sim.slots(13..=20);
+
+    assert_eq!(sim.head(node_a), sim.head(node_b));
+    assert!(
+        sim.nodes[node_a]
+            .notifications
+            .iter()
+            .chain(&sim.nodes[node_b].notifications)
+            .any(|n| matches!(n, Notification::HeadChanged { reverted, .. } if *reverted > 0))
+    );
+}
+
+#[test]
+fn reverted_transactions_return_to_the_pool() {
+    let (a, b) = (identity(31), identity(32));
+    let genesis = two_validator_genesis(&a, &b);
+    let mut sim = Sim::new(genesis.clone());
+    let node_a = sim.add(a.clone(), producing());
+    let node_b = sim.add(b.clone(), producing());
+
+    // Each side has a transaction the other has never seen, and includes
+    // it in its own first block.
+    let receiver = [identity(40), identity(41)];
+    let tx_a = transfer(&genesis, &a, &receiver[0], 100, 0, 1);
+    let tx_b = transfer(&genesis, &b, &receiver[1], 100, 0, 1);
+    let ids = [tx_a.id(), tx_b.id()];
+    sim.input(node_a, NodeInput::SubmitTransaction(tx_a));
+    sim.input(node_b, NodeInput::SubmitTransaction(tx_b));
+
+    // Run apart until both have a block and one chain is strictly longer.
+    let mut slot = 0;
+    while sim.height(node_a).min(sim.height(node_b)) == 0
+        || sim.height(node_a) == sim.height(node_b)
+    {
+        slot += 1;
+        sim.slot(slot);
+        assert!(slot < 500, "validators never diverged as needed");
+    }
+    let loser = if sim.height(node_a) < sim.height(node_b) {
+        0
+    } else {
+        1
+    };
+    let nodes = [node_a, node_b];
+    let balance = |sim: &Sim| {
+        sim.nodes[nodes[loser]]
+            .engine
+            .account(&receiver[loser].verifying_key())
+            .balance
+    };
+    assert_eq!(balance(&sim), 100);
+
+    // Reconnecting within the same slot makes the shorter side reorganise.
+    sim.connect(node_a, node_b);
+    assert_eq!(sim.head(node_a), sim.head(node_b));
+
+    // The replaced block's transaction is undone and pending again.
+    assert_eq!(balance(&sim), 0);
+    assert!(
+        sim.nodes[nodes[loser]]
+            .engine
+            .mempool()
+            .contains(&ids[loser])
+    );
+
+    // It is then included on the shared chain.
+    let mut next = slot;
+    while balance(&sim) != 100 {
+        next += 1;
+        sim.slot(next);
+        assert!(next < slot + 200, "transaction was never included again");
+    }
+}
+
+#[test]
+fn equivocation_is_detected_and_slashed() {
+    let (a, b) = (identity(31), identity(32));
+    let genesis = two_validator_genesis(&a, &b);
+    let mut sim = Sim::new(genesis.clone());
+    // A is driven by hand; B is a real node that watches.
+    let node_b = sim.add(b.clone(), producing());
+
+    let parent = genesis.block();
+    let state = genesis.state();
+    let build = |slot: u64, transactions: Vec<Transaction>| -> Option<Block> {
+        build_block(
+            &genesis.params,
+            &parent.header,
+            &state,
+            slot,
+            transactions,
+            &a,
+        )
+        .ok()
+        .map(|built| built.block)
+    };
+
+    // Find a slot A owns and sign two different blocks for it.
+    let slot = (1..200)
+        .find(|slot| build(*slot, vec![]).is_some())
+        .unwrap();
+    let first = build(slot, vec![]).unwrap();
+    let second = build(slot, vec![transfer(&genesis, &a, &b, 1, 0, 0)]).unwrap();
+    assert_ne!(first.hash(), second.hash());
+
+    sim.now_ms = genesis.params.slot_start_ms(slot);
+    let reporter = identity(50);
+    for block in [first, second] {
+        assert_eq!(
+            sim.ask(node_b, &reporter, Request::AnnounceBlock(block)),
+            Response::Ack
+        );
+    }
+
+    assert!(
+        sim.nodes[node_b]
+            .notifications
+            .iter()
+            .any(|n| matches!(n, Notification::EquivocationDetected { slot: s, .. } if *s == slot))
+    );
+    assert_eq!(
+        sim.nodes[node_b].engine.mempool().len(),
+        1,
+        "the slash transaction"
+    );
+
+    // B includes the slash in its next block.
+    let mut next = slot;
+    while sim.nodes[node_b].engine.account(&a.verifying_key()).stake != 0 {
+        next += 1;
+        sim.slot(next);
+        assert!(next < slot + 200, "slash was never included");
+    }
+    let state = sim.nodes[node_b].engine.chain().head_state();
+    assert_eq!(state.stake(&b.verifying_key()), 50_000);
+}
+
+#[test]
+fn peer_sending_an_invalid_block_is_dropped() {
+    let mut sim = Sim::new(Genesis::development());
+    let honest = sim.add(identity(2), NodeConfig::default());
+    let attacker = sim.add(identity(3), NodeConfig::default());
+    sim.connect(honest, attacker);
+
+    // A block for slot 1 signed by someone who is not the validator.
+    let genesis = sim.genesis.clone();
+    // Not 0x42, which is the development validator key.
+    let stranger = identity(7);
+    let mut header = build_block(
+        &genesis.params,
+        &genesis.block().header,
+        &genesis.state(),
+        1,
+        vec![],
+        &dev_validator(),
+    )
+    .unwrap()
+    .block
+    .header;
+    header.validator = stranger.verifying_key();
+    let forged = Block::sign(header, vec![], &stranger).unwrap();
+
+    sim.now_ms = genesis.params.slot_start_ms(1);
+    let attacker_peer = sim.nodes[attacker].peer;
+    sim.input(
+        honest,
+        NodeInput::Network(NetworkEvent::Request {
+            peer: attacker_peer,
+            id: 1,
+            request: Request::AnnounceBlock(forged),
+        }),
+    );
+
+    assert!(sim.disconnects.contains(&(honest, attacker_peer)));
+    assert!(sim.nodes[honest].notifications.iter().any(|n| matches!(
+        n,
+        Notification::PeerDropped {
+            reason: DropReason::InvalidBlock(_),
+            ..
+        }
+    )));
+    assert_eq!(sim.height(honest), 0);
+    assert_eq!(sim.nodes[honest].engine.peer_count(), 0);
+}
+
+#[test]
+fn blocks_from_the_future_are_ignored() {
+    let mut sim = Sim::new(Genesis::development());
+    let node = sim.add(identity(2), NodeConfig::default());
+    let genesis = sim.genesis.clone();
+    let block = build_block(
+        &genesis.params,
+        &genesis.block().header,
+        &genesis.state(),
+        10,
+        vec![],
+        &dev_validator(),
+    )
+    .unwrap()
+    .block;
+
+    sim.now_ms = genesis.params.slot_start_ms(3);
+    sim.ask(node, &identity(9), Request::AnnounceBlock(block.clone()));
+    assert_eq!(sim.height(node), 0);
+
+    // One slot early is tolerated.
+    sim.now_ms = genesis.params.slot_start_ms(9);
+    sim.ask(node, &identity(9), Request::AnnounceBlock(block));
+    assert_eq!(sim.height(node), 1);
+}
+
+#[test]
+fn wake_time_follows_slots_and_request_deadlines() {
+    let genesis = Genesis::development();
+    let engine = NodeEngine::new(
+        &genesis,
+        Box::new(MemoryStore::new()),
+        Box::new(dev_validator()),
+        producing(),
+    )
+    .unwrap();
+    assert_eq!(engine.next_wake_ms(12_000), Some(15_000));
+
+    let mut follower = NodeEngine::new(
+        &genesis,
+        Box::new(MemoryStore::new()),
+        Box::new(identity(2)),
+        NodeConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(follower.next_wake_ms(12_000), None);
+
+    // Connecting to a peer sends a status request, which has a deadline.
+    let peer = identity(3);
+    follower.step(
+        12_000,
+        NodeInput::Network(NetworkEvent::PeerConnected {
+            info: PeerInfo {
+                peer: peer.peer_id(),
+                public_key: peer.verifying_key(),
+                role: PeerRole::Node,
+                max_frame_len: 1024,
+                max_blocks_per_response: 4,
+            },
+        }),
+    );
+    assert_eq!(follower.next_wake_ms(12_000), Some(27_000));
+    follower.step(27_000, NodeInput::Tick);
+    assert_eq!(follower.next_wake_ms(27_000), None);
+}
