@@ -1,0 +1,409 @@
+//! The driver for nodes that cannot accept inbound connections, built on
+//! iroh.
+//!
+//! iroh connects two endpoints by their public keys. It tries a direct
+//! QUIC connection first, with hole punching, and falls back to a relay
+//! server, so a node behind a home router is reachable without port
+//! forwarding. Connections are encrypted and authenticated by iroh; the
+//! rust-proof hello then binds the endpoint id to a chain key.
+//!
+//! Each request travels on its own QUIC stream. Since QUIC streams carry no
+//! protocol name, the first byte on a stream says whether it is a hello or
+//! a request.
+//!
+//! The driver needs a Tokio runtime.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use ::iroh::endpoint::{Connection, RecvStream, SendStream, presets};
+use futures::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+use tokio_util::compat::{Compat, TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+use tokio_util::sync::{CancellationToken, DropGuard};
+
+use rust_proof_core::crypto::Identity;
+
+use crate::driver::{CommandReceiver, EventSender};
+use crate::error::NetworkError;
+use crate::hello::LocalNode;
+use crate::service::{BoxFuture, Protocol, Service, ServiceConfig, Transport, TransportEvent};
+use crate::wire::ALPN;
+
+pub use ::iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
+
+const HELLO_TAG: u8 = 0;
+const REQUEST_TAG: u8 = 1;
+const STREAM_TAG_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How an endpoint finds and reaches others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Use the public relay servers and address lookup run by the iroh
+    /// project. Peers can be dialled by endpoint id alone.
+    Public,
+    /// Direct connections only. Peers must be dialled with socket
+    /// addresses. Suitable for a LAN, or for tests.
+    Direct,
+}
+
+/// Settings for [`IrohNetwork`].
+#[derive(Debug, Clone)]
+pub struct IrohConfig {
+    /// The key that identifies this endpoint. It is separate from the chain
+    /// identity and should be kept between restarts so that the endpoint id
+    /// stays the same.
+    pub secret_key: SecretKey,
+    pub reach: Reach,
+    /// Endpoints to connect to and stay connected to.
+    pub dial: Vec<EndpointAddr>,
+    /// How long to wait before reconnecting to an endpoint from `dial`.
+    pub redial_interval: Duration,
+    pub service: ServiceConfig,
+}
+
+impl IrohConfig {
+    /// A configuration that accepts connections and dials nobody.
+    pub fn new(secret_key: SecretKey) -> Self {
+        Self {
+            secret_key,
+            reach: Reach::Public,
+            dial: Vec::new(),
+            redial_interval: Duration::from_secs(15),
+            service: ServiceConfig::default(),
+        }
+    }
+}
+
+/// Binds an iroh endpoint set up for the rust-proof protocol.
+///
+/// This is separate from [`IrohNetwork::new`] so that the endpoint's
+/// address can be read, printed or published before the driver starts.
+pub async fn bind(config: &IrohConfig) -> Result<Endpoint, NetworkError> {
+    let builder = match config.reach {
+        Reach::Public => Endpoint::builder(presets::N0),
+        Reach::Direct => Endpoint::builder(presets::Minimal),
+    };
+    builder
+        .secret_key(config.secret_key.clone())
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .map_err(|error| NetworkError::Config(error.to_string()))
+}
+
+/// A rust-proof network driver over iroh.
+pub struct IrohNetwork {
+    service: Service<IrohTransport>,
+}
+
+impl IrohNetwork {
+    /// Creates the driver on an endpoint from [`bind`] and starts accepting
+    /// and dialling in the background. Must be called from within a Tokio
+    /// runtime. Events are only delivered once [`run`](Self::run) is
+    /// polled.
+    pub fn new(
+        endpoint: Endpoint,
+        identity: &dyn Identity,
+        local: LocalNode,
+        config: IrohConfig,
+    ) -> Result<Self, NetworkError> {
+        let service_config = config.service.clone();
+        let transport = IrohTransport::new(endpoint, config);
+        Ok(Self {
+            service: Service::new(transport, identity, local, service_config)?,
+        })
+    }
+
+    /// The endpoint this driver runs on.
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.service.transport().endpoint
+    }
+
+    /// Runs the driver. See [`Service::run`] for when this returns.
+    pub async fn run(
+        self,
+        commands: CommandReceiver,
+        events: EventSender,
+    ) -> Result<(), NetworkError> {
+        self.service.run(commands, events).await
+    }
+}
+
+/// One QUIC stream, as a single readable and writable object.
+pub struct IrohStream {
+    send: Compat<SendStream>,
+    recv: Compat<RecvStream>,
+}
+
+impl AsyncRead for IrohStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.recv).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for IrohStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.send).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.send).poll_flush(cx)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.send).poll_close(cx)
+    }
+}
+
+/// What the background tasks tell the transport.
+enum Report {
+    Connected {
+        connection: Connection,
+        dialer: bool,
+    },
+    Closed {
+        remote: Vec<u8>,
+        stable_id: usize,
+    },
+    Stream {
+        remote: Vec<u8>,
+        stable_id: usize,
+        protocol: Protocol,
+        stream: IrohStream,
+    },
+}
+
+struct Live {
+    connection: Connection,
+    dialer: bool,
+}
+
+struct IrohTransport {
+    endpoint: Endpoint,
+    reports: mpsc::UnboundedReceiver<Report>,
+    report: mpsc::UnboundedSender<Report>,
+    connections: HashMap<Vec<u8>, Live>,
+    pending: VecDeque<TransportEvent<IrohStream>>,
+    cancel: CancellationToken,
+    _cancel_on_drop: DropGuard,
+}
+
+impl IrohTransport {
+    fn new(endpoint: Endpoint, config: IrohConfig) -> Self {
+        let (report, reports) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+
+        // Accept connections for as long as the driver lives.
+        tokio::spawn(cancel.clone().run_until_cancelled_owned({
+            let endpoint = endpoint.clone();
+            let report = report.clone();
+            async move {
+                while let Some(incoming) = endpoint.accept().await {
+                    let report = report.clone();
+                    tokio::spawn(async move {
+                        match incoming.await {
+                            Ok(connection) => {
+                                let _ = report.send(Report::Connected {
+                                    connection,
+                                    dialer: false,
+                                });
+                            }
+                            Err(error) => log::debug!("inbound connection failed: {error}"),
+                        }
+                    });
+                }
+            }
+        }));
+
+        // Keep one connection to each configured endpoint.
+        for address in config.dial {
+            let endpoint = endpoint.clone();
+            let report = report.clone();
+            let interval = config.redial_interval;
+            tokio::spawn(cancel.clone().run_until_cancelled_owned(async move {
+                loop {
+                    match endpoint.connect(address.clone(), ALPN).await {
+                        Ok(connection) => {
+                            let sent = report.send(Report::Connected {
+                                connection: connection.clone(),
+                                dialer: true,
+                            });
+                            if sent.is_err() {
+                                return;
+                            }
+                            connection.closed().await;
+                        }
+                        Err(error) => log::debug!("could not connect to {}: {error}", address.id),
+                    }
+                    tokio::time::sleep(interval).await;
+                }
+            }));
+        }
+
+        Self {
+            endpoint,
+            reports,
+            report,
+            connections: HashMap::new(),
+            pending: VecDeque::new(),
+            _cancel_on_drop: cancel.clone().drop_guard(),
+            cancel,
+        }
+    }
+
+    /// Hands inbound streams on `connection` to the transport until the
+    /// connection closes.
+    fn watch(&self, connection: Connection) {
+        let report = self.report.clone();
+        let remote = connection.remote_id().as_bytes().to_vec();
+        let stable_id = connection.stable_id();
+        tokio::spawn(self.cancel.clone().run_until_cancelled_owned(async move {
+            while let Ok((send, mut recv)) = connection.accept_bi().await {
+                let report = report.clone();
+                let remote = remote.clone();
+                tokio::spawn(async move {
+                    let mut tag = [0u8; 1];
+                    let read = tokio::time::timeout(STREAM_TAG_TIMEOUT, recv.read_exact(&mut tag));
+                    let protocol = match read.await {
+                        Ok(Ok(())) if tag[0] == HELLO_TAG => Protocol::Hello,
+                        Ok(Ok(())) if tag[0] == REQUEST_TAG => Protocol::Request,
+                        _ => return,
+                    };
+                    let _ = report.send(Report::Stream {
+                        remote,
+                        stable_id,
+                        protocol,
+                        stream: IrohStream {
+                            send: send.compat_write(),
+                            recv: recv.compat(),
+                        },
+                    });
+                });
+            }
+            let _ = report.send(Report::Closed { remote, stable_id });
+        }));
+    }
+
+    fn on_report(&mut self, report: Report) {
+        match report {
+            Report::Connected { connection, dialer } => {
+                let remote = connection.remote_id().as_bytes().to_vec();
+                if let Some(existing) = self.connections.get(&remote) {
+                    // Both sides dialled each other. Both must keep the
+                    // same connection, so both keep the one opened by the
+                    // endpoint with the smaller id.
+                    let local_is_smaller = self.local_id() < remote;
+                    let keep_new = existing.dialer != dialer && dialer == local_is_smaller;
+                    if !keep_new {
+                        connection.close(0u32.into(), b"duplicate");
+                        return;
+                    }
+                    existing.connection.close(0u32.into(), b"duplicate");
+                    self.pending.push_back(TransportEvent::Disconnected {
+                        remote: remote.clone(),
+                    });
+                }
+
+                self.watch(connection.clone());
+                self.connections
+                    .insert(remote.clone(), Live { connection, dialer });
+                self.pending
+                    .push_back(TransportEvent::Connected { remote, dialer });
+            }
+            Report::Closed { remote, stable_id } => {
+                let current = self
+                    .connections
+                    .get(&remote)
+                    .is_some_and(|live| live.connection.stable_id() == stable_id);
+                if current {
+                    self.connections.remove(&remote);
+                    self.pending
+                        .push_back(TransportEvent::Disconnected { remote });
+                }
+            }
+            Report::Stream {
+                remote,
+                stable_id,
+                protocol,
+                stream,
+            } => {
+                let current = self
+                    .connections
+                    .get(&remote)
+                    .is_some_and(|live| live.connection.stable_id() == stable_id);
+                if current {
+                    self.pending.push_back(TransportEvent::Stream {
+                        remote,
+                        protocol,
+                        stream,
+                    });
+                }
+            }
+        }
+    }
+}
+
+impl Transport for IrohTransport {
+    type Stream = IrohStream;
+
+    fn local_id(&self) -> Vec<u8> {
+        self.endpoint.id().as_bytes().to_vec()
+    }
+
+    fn poll_event(&mut self, cx: &mut Context<'_>) -> Poll<Option<TransportEvent<Self::Stream>>> {
+        loop {
+            if let Some(event) = self.pending.pop_front() {
+                return Poll::Ready(Some(event));
+            }
+            match self.reports.poll_recv(cx) {
+                Poll::Ready(Some(report)) => self.on_report(report),
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+
+    fn open(&mut self, remote: &[u8], protocol: Protocol) -> BoxFuture<io::Result<Self::Stream>> {
+        let connection = self
+            .connections
+            .get(remote)
+            .map(|live| live.connection.clone());
+        Box::pin(async move {
+            let connection = connection.ok_or(io::ErrorKind::NotConnected)?;
+            let (mut send, recv) = connection.open_bi().await.map_err(io::Error::other)?;
+            // The peer only learns of the stream once something is sent on
+            // it, and needs the tag to know what the stream is for.
+            let tag = match protocol {
+                Protocol::Hello => HELLO_TAG,
+                Protocol::Request => REQUEST_TAG,
+            };
+            send.write_all(&[tag]).await.map_err(io::Error::other)?;
+            Ok(IrohStream {
+                send: send.compat_write(),
+                recv: recv.compat(),
+            })
+        })
+    }
+
+    fn disconnect(&mut self, remote: &[u8]) {
+        if let Some(live) = self.connections.remove(remote) {
+            live.connection.close(0u32.into(), b"disconnect");
+        }
+    }
+
+    fn sleep(&self, duration: Duration) -> BoxFuture<()> {
+        Box::pin(tokio::time::sleep(duration))
+    }
+}

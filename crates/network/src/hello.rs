@@ -91,6 +91,9 @@ pub enum HelloReject {
     SelfConnection,
     /// The local node already has as many peers as it accepts.
     TooManyPeers,
+    /// The same chain key is already connected under another transport
+    /// identifier.
+    AlreadyConnected,
 }
 
 /// A peer whose hello has been verified.

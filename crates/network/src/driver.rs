@@ -3,8 +3,8 @@
 //! A transport driver is a future that owns its sockets. It takes
 //! [`NetworkCommand`]s from one channel and reports [`NetworkEvent`]s on
 //! another. Peers are always named by their chain-level
-//! [`PeerId`](rust_proof_core::crypto::PeerId); the driver keeps the mapping to its
-//! own transport identifiers private. Because every driver speaks this same
+//! [`PeerId`]; the driver keeps the mapping to its own transport identifiers
+//! private. Because every driver speaks this same
 //! contract, a node can run several at once (see `MultiNetwork` with the
 //! `std` feature) and neither the node engine nor a wallet needs to know
 //! which transport a peer arrived on.

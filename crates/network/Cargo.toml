@@ -18,12 +18,12 @@ default = []
 # Async frame I/O, the multi-transport combinator and the request client.
 std = ["dep:futures", "async-channel/std", "log/std"]
 # The full rust-libp2p stack on tokio. For desktop and server nodes.
-libp2p = ["std", "dep:libp2p", "dep:tokio"]
+libp2p = ["std", "dep:libp2p", "dep:libp2p-stream", "dep:tokio"]
 # A minimal libp2p-compatible stack (TCP, multistream-select, Noise XX,
 # Yamux, identify, ping) that runs on any executor. For embedded nodes.
 libp2p-lite = ["std", "dep:snow", "dep:yamux", "dep:quick-protobuf", "dep:libp2p-identity"]
 # iroh (QUIC with relays and hole punching) on tokio.
-iroh = ["std", "dep:iroh", "dep:tokio"]
+iroh = ["std", "dep:iroh", "dep:tokio", "dep:tokio-util"]
 
 [dependencies]
 rust-proof-core = { workspace = true }
@@ -35,22 +35,22 @@ unsigned-varint = { version = "0.8", default-features = false }
 
 futures = { version = "0.3", optional = true }
 tokio = { version = "1.49", optional = true, features = ["rt", "macros", "time", "sync"] }
-libp2p = { version = "0.56.0", optional = true, features = [
+libp2p = { version = "0.57.1", optional = true, features = [
     "tokio",
     "tcp",
     "noise",
     "yamux",
     "ping",
-    "identify",
-    "request-response",
     "macros",
     "ecdsa",
 ] }
+libp2p-stream = { version = "0.5.0-alpha", optional = true }
 iroh = { version = "1.6", optional = true }
+tokio-util = { version = "0.7.13", optional = true, features = ["compat"] }
 snow = { version = "0.9.6", optional = true, default-features = false, features = ["default-resolver"] }
-yamux = { version = "0.13.10", optional = true }
+yamux = { version = "0.14", optional = true }
 quick-protobuf = { version = "0.8.1", optional = true }
-libp2p-identity = { version = "0.2.13", optional = true, default-features = false, features = ["ecdsa", "ed25519", "peerid", "rand"] }
+libp2p-identity = { version = "0.3", optional = true, default-features = false, features = ["ecdsa", "ed25519", "peerid", "rand"] }
 
 [dev-dependencies]
 tokio = { version = "1.49", features = ["full"] }

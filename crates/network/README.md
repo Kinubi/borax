@@ -1,9 +1,12 @@
 # rust-proof-network
 
-The network protocol of the rust-proof chain.
+The network protocol of the rust-proof chain, and three transports that
+carry it.
 
-With default features this crate is `no_std + alloc` and contains only the
-parts every participant has to agree on:
+## The protocol
+
+With default features the crate is `no_std + alloc` and contains only what
+every participant has to agree on:
 
 - `wire`: the requests a peer can make (`Status`, `Blocks`, `AnnounceBlock`,
   `AnnounceTransaction`, `Account`, `SubmitTransaction`) and their
@@ -19,16 +22,122 @@ parts every participant has to agree on:
   Peers are identified by their chain key, never by a transport address, so
   the node does not know or care which transport a peer arrived on.
 
-A transport is anything that performs the hello handshake on new
-connections and then moves `wire` frames according to the `driver`
-contract. `rust-proof-node` is written against that contract only.
+`rust-proof-node` depends on this layer only.
+
+## The transports
+
+| feature | module | what it is |
+|---|---|---|
+| `libp2p` | `libp2p` | rust-libp2p over TCP with Noise and Yamux. For desktop and server nodes. Needs Tokio. |
+| `libp2p-lite` | `lite` | A small implementation of the same stack (multistream-select, Noise XX, Yamux, ping) with no task spawning and no dependency on an async runtime. For microcontrollers. Interoperates with `libp2p`. |
+| `iroh` | `iroh` | QUIC between endpoints addressed by public key, with hole punching and relay fallback. For nodes that cannot accept inbound connections. Needs Tokio. |
+
+All three are built the same way: a `service::Transport`, which knows how
+to connect to other machines and open streams, wrapped in a
+`service::Service`, which runs the hello handshake, tracks peers, sends
+requests and enforces frame limits and timeouts. Adding a transport means
+implementing `Transport`; everything else is shared.
+
+Peers are found by dialling configured addresses. There is no peer
+discovery and no gossip mesh: a block or transaction is announced with a
+plain request to each connected peer.
+
+### Starting a driver
+
+```rust,ignore
+use rust_proof_network::hello::{LocalNode, PeerRole};
+use rust_proof_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork};
+
+let mut config = Libp2pConfig::new(Keypair::generate_ed25519());
+config.listen = vec!["/ip4/0.0.0.0/tcp/4001".parse()?];
+config.dial = vec!["/ip4/203.0.113.7/tcp/4001".parse()?];
+
+let local = LocalNode::new(genesis.block().hash(), PeerRole::Node);
+let network = Libp2pNetwork::new(&identity, local, config)?;
+
+let (commands, driver_commands) = async_channel::bounded(64);
+let (driver_events, events) = async_channel::bounded(64);
+tokio::spawn(network.run(driver_commands, driver_events));
+
+// `commands` and `events` are what rust-proof-node's runner takes.
+```
+
+The other two drivers follow the same pattern with their own config types.
+
+The transport key (`Keypair` here, `SecretKey` for iroh) is separate from
+the chain identity. Keep it between restarts so the node's address stays
+the same. The lite stack is the exception: it uses the chain key as its
+libp2p key, so a device with a single hardware-held key needs nothing else.
+
+### Several transports at once
+
+`multi::MultiNetwork` makes any number of drivers look like one:
+
+```rust,ignore
+let mut multi = MultiNetwork::new();
+multi.add(libp2p_commands, libp2p_events);
+multi.add(iroh_commands, iroh_events);
+tokio::spawn(multi.run(driver_commands, driver_events));
+```
+
+A node set up like this is a peer on both networks. When it receives a
+block from an embedded device over TCP it validates it and announces it to
+all of its peers, including those on iroh. That is the whole of the bridge
+between the two: there is no translation step, because every transport
+carries identical frames.
+
+### Clients
+
+A wallet does not need the event-driven interface a node uses.
+`client::Client` wraps the same channels as "send a request, await the
+answer":
+
+```rust,ignore
+let local = LocalNode::new(genesis_hash, PeerRole::Client);
+// ... start any driver with `local`, then:
+let mut client = Client::new(commands, events);
+let node = client.node().await?;
+let account = client.account(node.peer, my_key).await?;
+```
+
+### The lite stack on a device
+
+`lite::LiteNetwork` does not open sockets. It asks a `lite::Platform` for
+them:
+
+```rust,ignore
+impl Platform for MyBoard {
+    type Socket = MyTcpSocket; // futures::io::AsyncRead + AsyncWrite
+
+    fn connect(&self, address: SocketAddr) -> BoxFuture<io::Result<Self::Socket>> { ... }
+    fn sleep(&self, duration: Duration) -> BoxFuture<()> { ... }
+}
+```
+
+It needs `std` for collections and `std::io` types, which ESP-IDF and
+similar targets provide. It does not need threads.
 
 ## Protocol identifiers
 
-| purpose | identifier |
-|---|---|
-| hello handshake | `/rust-proof/hello/1` |
-| requests | `/rust-proof/req/1` |
+| transport | purpose | identifier |
+|---|---|---|
+| libp2p | hello handshake | `/rust-proof/hello/1` |
+| libp2p | requests | `/rust-proof/req/1` |
+| iroh | ALPN | `rust-proof/1` |
+
+On iroh, the first byte of each stream is `0` for a hello and `1` for a
+request.
+
+## Limits
+
+- The hello proves that a chain key and a transport identity belong to the
+  same party. It does not rate-limit or score peers. A peer that sends an
+  invalid block is disconnected by the node, but can reconnect.
+- Frame sizes are bounded by what each side announces in its hello
+  (64 KiB by default). A block that does not fit in a frame cannot be sent;
+  keep `max_block_transactions` in the chain parameters low enough.
+- The lite stack implements only what it needs to talk to this crate's
+  libp2p driver. It is not a general libp2p implementation.
 
 ## License
 
