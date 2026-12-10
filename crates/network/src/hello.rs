@@ -99,7 +99,12 @@ pub enum HelloReject {
 /// A peer whose hello has been verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerInfo {
+    /// How the peer is named in commands and events. For a node this is
+    /// derived from its chain key alone, so it is the same on every
+    /// connection and every transport. For a client it is derived from the
+    /// key and the transport identifier, so it is unique to the connection.
     pub peer: PeerId,
+    /// The chain key the peer proved it holds.
     pub public_key: VerifyingKey,
     pub role: PeerRole,
     /// Largest frame the peer accepts.
@@ -199,10 +204,22 @@ pub fn verify(
         .verify(&digest, &hello.signature)
         .map_err(|_| HelloReject::InvalidSignature)?;
 
-    let peer = peer_id_from_public_key(&verifying_key_to_bytes(&hello.public_key));
-    if peer == *local_peer {
-        return Err(HelloReject::SelfConnection);
-    }
+    let key = verifying_key_to_bytes(&hello.public_key);
+    let peer = match hello.role {
+        PeerRole::Node => {
+            let peer = peer_id_from_public_key(&key);
+            // Only a node meeting its own key as another node is a
+            // self-connection; a client with the node's key is expected.
+            if local.role == PeerRole::Node && peer == *local_peer {
+                return Err(HelloReject::SelfConnection);
+            }
+            peer
+        }
+        // A wallet may well hold the same key as the node it talks to, and
+        // one key may be open in several wallets at once. Clients are
+        // therefore named per connection rather than per key.
+        PeerRole::Client => tagged_hash("rust-proof/client", &[&key, &hello.transport_id]),
+    };
 
     Ok(PeerInfo {
         peer,
@@ -278,5 +295,34 @@ mod tests {
             verify(&hello, &local, &bob.peer_id(), b"t"),
             Err(HelloReject::InvalidSignature)
         );
+    }
+
+    #[test]
+    fn a_client_may_share_the_nodes_key() {
+        let (alice, _, _) = setup();
+        let node = LocalNode::new([7u8; 32], PeerRole::Node);
+        let client = LocalNode::new([7u8; 32], PeerRole::Client);
+
+        // The same key as a node is a self-connection.
+        let as_node = build(&alice, &node, b"t1").unwrap();
+        assert_eq!(
+            verify(&as_node, &node, &alice.peer_id(), b"t1"),
+            Err(HelloReject::SelfConnection)
+        );
+
+        // As a client it is welcome, under a name of its own per connection.
+        let first = build(&alice, &client, b"t1").unwrap();
+        let second = build(&alice, &client, b"t2").unwrap();
+        let first = verify(&first, &node, &alice.peer_id(), b"t1").unwrap();
+        let second = verify(&second, &node, &alice.peer_id(), b"t2").unwrap();
+        assert_eq!(first.role, PeerRole::Client);
+        assert_eq!(first.public_key, alice.verifying_key());
+        assert_ne!(first.peer, alice.peer_id());
+        assert_ne!(first.peer, second.peer);
+
+        // And the client accepts the node's answer.
+        let from_node = build(&alice, &node, b"n").unwrap();
+        let seen = verify(&from_node, &client, &alice.peer_id(), b"n").unwrap();
+        assert_eq!(seen.peer, alice.peer_id());
     }
 }
