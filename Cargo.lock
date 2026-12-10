@@ -4164,6 +4164,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-wallet"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "clap",
+ "env_logger",
+ "log",
+ "rand",
+ "rp-runtime",
+ "rust-proof-core",
+ "rust-proof-network",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "rtnetlink"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

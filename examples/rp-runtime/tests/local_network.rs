@@ -8,7 +8,6 @@ use rp_runtime::node::{self, NodeOptions, RunningNode};
 use rust_proof_core::crypto::{Identity, SoftwareIdentity};
 use rust_proof_core::genesis::Genesis;
 use rust_proof_core::models::transaction::{Transaction, TransactionData};
-use rust_proof_node::config::NodeConfig;
 use rust_proof_node::engine::Notification;
 use rust_proof_node::runner::LocalCommand;
 
@@ -20,16 +19,9 @@ fn fast_chain(validator: &SoftwareIdentity) -> Genesis {
 }
 
 fn options(dir: &tempfile::TempDir, genesis: &Genesis, identity: SoftwareIdentity) -> NodeOptions {
-    NodeOptions {
-        data_dir: dir.path().to_path_buf(),
-        genesis: genesis.clone(),
-        identity,
-        node: NodeConfig::default(),
-        listen: vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
-        peers: Vec::new(),
-        #[cfg(feature = "iroh")]
-        iroh: None,
-    }
+    let mut options = NodeOptions::new(dir.path().to_path_buf(), genesis.clone(), identity);
+    options.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
+    options
 }
 
 /// Waits for a notification that `matches` and returns it.

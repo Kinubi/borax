@@ -67,6 +67,23 @@ pub struct NodeOptions {
     pub iroh: Option<IrohOptions>,
 }
 
+impl NodeOptions {
+    /// A node that follows the chain, listens nowhere and dials nobody.
+    /// Set the public fields to change that.
+    pub fn new(data_dir: PathBuf, genesis: Genesis, identity: SoftwareIdentity) -> Self {
+        Self {
+            data_dir,
+            genesis,
+            identity,
+            node: NodeConfig::default(),
+            listen: Vec::new(),
+            peers: Vec::new(),
+            #[cfg(feature = "iroh")]
+            iroh: None,
+        }
+    }
+}
+
 /// A node that has been started.
 pub struct RunningNode {
     /// Submit transactions or shut the node down.

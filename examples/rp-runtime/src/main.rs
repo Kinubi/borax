@@ -8,7 +8,6 @@ use rust_proof_core::crypto::{Identity, SoftwareIdentity};
 use rust_proof_core::genesis::Genesis;
 use rust_proof_core::hex;
 use rust_proof_network::libp2p::Multiaddr;
-use rust_proof_node::config::NodeConfig;
 
 /// A rust-proof node.
 #[derive(Parser)]
@@ -185,21 +184,16 @@ async fn run(args: Run) -> Result<()> {
         direct_only: args.iroh_direct,
     });
 
-    let running = node::start(NodeOptions {
-        data_dir: args.data_dir,
-        genesis: chain,
-        identity,
-        node: NodeConfig {
-            produce_blocks: args.validator,
-            block_retention: args.block_retention,
-            ..NodeConfig::default()
-        },
-        listen: args.listen,
-        peers: args.peer,
-        #[cfg(feature = "iroh")]
-        iroh,
-    })
-    .await?;
+    let mut options = NodeOptions::new(args.data_dir, chain, identity);
+    options.node.produce_blocks = args.validator;
+    options.node.block_retention = args.block_retention;
+    options.listen = args.listen;
+    options.peers = args.peer;
+    #[cfg(feature = "iroh")]
+    {
+        options.iroh = iroh;
+    }
+    let running = node::start(options).await?;
 
     for address in &running.listen_addrs {
         println!("libp2p address: {address}");
