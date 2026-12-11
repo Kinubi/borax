@@ -20,7 +20,7 @@ deliberately leaves out.
           ▼                 ▼                      ▼
   ┌───────────────┐  ┌─────────────────────────────────┐
   │borax-core│  │       borax-network        │
-  │ consensus     │  │ protocol · libp2p · lite · iroh │
+  │ consensus     │  │    protocol · libp2p · iroh     │
   └───────────────┘  └─────────────────────────────────┘
 ```
 
@@ -209,8 +209,7 @@ open outbound ones:
 | driver | transport |
 |---|---|
 | `libp2p` | rust-libp2p: TCP, Noise, Yamux |
-| `lite` | the same protocols, implemented in about a thousand lines with no runtime dependency, for microcontrollers |
-| `iroh` | QUIC between public keys, with hole punching and relays |
+| `iroh` | QUIC between public keys, with hole punching and relays. Built without its usual crypto backend (`iroh-core`) it also targets embedded devices that have `std` and Tokio |
 
 ### Peer discovery
 
@@ -260,7 +259,7 @@ block from one side, validates it, and announces it to all of its peers,
 which include those on the other side.
 
 ```text
-   ESP32 ──lite/TCP──┐
+   ESP32 ────iroh────┐
                      ├── node with libp2p + iroh ──iroh── laptop behind NAT
    server ──libp2p───┘
 ```
@@ -274,9 +273,9 @@ A runtime provides four things and one function that connects them.
 | `KeyValueStore` | sled | NVS flash |
 | `Identity` | key file | eFuse ECDSA key, or a key in NVS |
 | clock | system time | system time after SNTP |
-| transport | libp2p, optionally iroh | lite |
+| transport | libp2p, optionally iroh | iroh, with a pure-Rust TLS backend |
 | configuration | command line | build-time environment |
-| executor | Tokio | one thread, `block_on` |
+| executor | Tokio | Tokio, single-threaded |
 
 To build another client, start from whichever is closer and replace the
 part that differs.
@@ -286,11 +285,8 @@ part that differs.
 | key | algorithm | used for |
 |---|---|---|
 | chain key | P-256 ECDSA | the account, block and transaction signatures, the hello |
-| libp2p key | Ed25519 (desktop), the chain key (lite) | the libp2p peer id |
+| libp2p key | Ed25519 | the libp2p peer id |
 | iroh key | Ed25519 | the iroh endpoint id |
-
-The embedded stack reuses the chain key as its libp2p key so that a device
-with one hardware-protected key needs no second key in flash.
 
 All hashes are SHA-256 with a domain tag, so a hash computed for one
 purpose can never be mistaken for another.

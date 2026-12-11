@@ -57,6 +57,8 @@ async fn followers_sync_and_a_transaction_is_included() {
         validator_options.iroh = Some(node::IrohOptions {
             peers: Vec::new(),
             direct_only: true,
+            port: None,
+            advertise: Vec::new(),
         });
     }
     let validator = node::start(validator_options).await.unwrap();
@@ -83,8 +85,10 @@ async fn followers_sync_and_a_transaction_is_included() {
         let mut roaming_options = options(&roaming_dir, &genesis, generate_identity());
         roaming_options.listen = Vec::new();
         roaming_options.iroh = Some(node::IrohOptions {
-            peers: vec![validator.iroh_addr.clone().unwrap()],
+            peers: vec![validator.iroh_addr.clone().unwrap().into()],
             direct_only: true,
+            port: None,
+            advertise: Vec::new(),
         });
         node::start(roaming_options).await.unwrap()
     };

@@ -1,52 +1,24 @@
 //! One node on two transports, joined with `MultiNetwork`.
-#![cfg(all(feature = "libp2p", feature = "libp2p-lite", feature = "iroh"))]
+#![cfg(all(feature = "libp2p", feature = "iroh"))]
 
 mod common;
-
-use std::io;
-use std::net::SocketAddr;
-use std::time::Duration;
 
 use borax_core::crypto::Identity;
 use borax_network::driver::NetworkEvent;
 use borax_network::iroh::{self, IrohConfig, IrohNetwork, Reach, SecretKey};
 use borax_network::libp2p::{Keypair, Libp2pConfig, Libp2pNetwork};
-use borax_network::lite::{LiteConfig, LiteNetwork, Platform};
 use borax_network::multi::MultiNetwork;
-use borax_network::service::BoxFuture;
 use common::{identity, local_node, node, round_trip};
-use tokio::net::TcpStream;
-use tokio_util::compat::{Compat, TokioAsyncReadCompatExt};
-
-struct TokioPlatform;
-
-impl Platform for TokioPlatform {
-    type Socket = Compat<TcpStream>;
-
-    fn connect(&self, address: SocketAddr) -> BoxFuture<io::Result<Self::Socket>> {
-        Box::pin(async move { Ok(TcpStream::connect(address).await?.compat()) })
-    }
-
-    fn sleep(&self, duration: Duration) -> BoxFuture<()> {
-        Box::pin(tokio::time::sleep(duration))
-    }
-}
 
 #[tokio::test]
 async fn a_dual_stack_node_serves_peers_on_both_transports() {
-    let (bridge, embedded, roaming) = (identity(1), identity(2), identity(3));
+    let (bridge, server, roaming) = (identity(1), identity(2), identity(3));
 
     // The bridge node: libp2p on one side, iroh on the other.
     let mut libp2p_config = Libp2pConfig::new(Keypair::generate_ed25519());
     libp2p_config.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
     let mut libp2p_side = Libp2pNetwork::new(&bridge, local_node(), libp2p_config).unwrap();
-    let tcp_port = libp2p_side.listen_addrs().await.unwrap()[0]
-        .iter()
-        .find_map(|part| match part {
-            libp2p::multiaddr::Protocol::Tcp(port) => Some(port),
-            _ => None,
-        })
-        .unwrap();
+    let libp2p_addresses = libp2p_side.listen_addrs().await.unwrap();
 
     let mut iroh_config = IrohConfig::new(SecretKey::generate());
     iroh_config.reach = Reach::Direct;
@@ -67,19 +39,18 @@ async fn a_dual_stack_node_serves_peers_on_both_transports() {
     let (bridge_node, commands, events) = node(&bridge);
     tokio::spawn(multi.run(commands, events));
 
-    // An embedded node reaches the bridge over the lite stack.
-    let lite_config = LiteConfig {
-        dial: vec![SocketAddr::from(([127, 0, 0, 1], tcp_port))],
-        ..LiteConfig::default()
-    };
-    let lite = LiteNetwork::new(TokioPlatform, &embedded, local_node(), lite_config).unwrap();
-    let (embedded_node, commands, events) = node(&embedded);
-    tokio::spawn(lite.run(commands, events));
+    // A server reaches the bridge over libp2p.
+    let mut config = Libp2pConfig::new(Keypair::generate_ed25519());
+    config.dial = libp2p_addresses;
+    let server_network = Libp2pNetwork::new(&server, local_node(), config).unwrap();
+    let (server_node, commands, events) = node(&server);
+    tokio::spawn(server_network.run(commands, events));
 
-    // A node without a public address reaches it over iroh.
+    // A node without a public address, or an embedded device, reaches it
+    // over iroh.
     let mut iroh_config = IrohConfig::new(SecretKey::generate());
     iroh_config.reach = Reach::Direct;
-    iroh_config.dial = vec![iroh_address];
+    iroh_config.dial = vec![iroh_address.into()];
     let endpoint = iroh::bind(&iroh_config).await.unwrap();
     let roaming_network = IrohNetwork::new(endpoint, &roaming, local_node(), iroh_config).unwrap();
     let (roaming_node, commands, events) = node(&roaming);
@@ -94,15 +65,15 @@ async fn a_dual_stack_node_serves_peers_on_both_transports() {
         seen.push(info.peer);
     }
     seen.sort();
-    let mut expected = vec![embedded.peer_id(), roaming.peer_id()];
+    let mut expected = vec![server.peer_id(), roaming.peer_id()];
     expected.sort();
     assert_eq!(seen, expected);
-    assert_eq!(embedded_node.connected().await.peer, bridge_node.peer);
+    assert_eq!(server_node.connected().await.peer, bridge_node.peer);
     assert_eq!(roaming_node.connected().await.peer, bridge_node.peer);
 
     // Requests flow in every direction through the one command channel.
-    round_trip(&bridge_node, &embedded_node, 1).await;
+    round_trip(&bridge_node, &server_node, 1).await;
     round_trip(&bridge_node, &roaming_node, 2).await;
-    round_trip(&embedded_node, &bridge_node, 3).await;
+    round_trip(&server_node, &bridge_node, 3).await;
     round_trip(&roaming_node, &bridge_node, 4).await;
 }

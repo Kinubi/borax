@@ -19,11 +19,13 @@ default = []
 std = ["dep:futures", "async-channel/std", "log/std"]
 # The full rust-libp2p stack on tokio. For desktop and server nodes.
 libp2p = ["std", "dep:libp2p", "dep:libp2p-stream", "dep:tokio"]
-# A minimal libp2p-compatible stack (TCP, multistream-select, Noise XX,
-# Yamux, identify, ping) that runs on any executor. For embedded nodes.
-libp2p-lite = ["std", "dep:snow", "dep:yamux", "dep:quick-protobuf", "dep:libp2p-identity"]
-# iroh (QUIC with relays and hole punching) on tokio.
-iroh = ["std", "dep:iroh", "dep:tokio", "dep:tokio-util"]
+# iroh (QUIC with relays and hole punching) on tokio, with iroh's usual
+# crypto backend. For desktop and server nodes.
+iroh = ["iroh-core", "iroh/tls-ring", "iroh/metrics", "iroh/portmapper", "iroh/fast-apple-datapath"]
+# The same driver without a crypto backend: the caller supplies a rustls
+# `CryptoProvider`. For targets the usual backend does not build on, such
+# as 32-bit RISC-V microcontrollers. For embedded nodes.
+iroh-core = ["std", "dep:iroh", "dep:rustls", "dep:tokio", "dep:tokio-util"]
 
 [dependencies]
 borax-core = { workspace = true }
@@ -45,16 +47,15 @@ libp2p = { version = "0.57.1", optional = true, features = [
     "ecdsa",
 ] }
 libp2p-stream = { version = "0.5.0-alpha", optional = true }
-iroh = { version = "1.6", optional = true }
+iroh = { version = "1.6", default-features = false, optional = true }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["std"] }
 tokio-util = { version = "0.7.13", optional = true, features = ["compat"] }
-snow = { version = "0.9.6", optional = true, default-features = false, features = ["default-resolver"] }
-yamux = { version = "0.14", optional = true }
-quick-protobuf = { version = "0.8.1", optional = true }
-libp2p-identity = { version = "0.3", optional = true, default-features = false, features = ["ecdsa", "ed25519", "peerid", "rand"] }
 
 [dev-dependencies]
 tokio = { version = "1.49", features = ["full"] }
 tokio-util = { version = "0.7", features = ["compat"] }
+# A crypto backend for testing the iroh driver built without one.
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
 
 [package.metadata.docs.rs]
 all-features = true

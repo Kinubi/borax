@@ -89,10 +89,20 @@ struct Run {
     #[arg(long)]
     iroh: bool,
     /// iroh endpoint to stay connected to, as an endpoint id, optionally
-    /// followed by @ip:port. Implies --iroh. May be repeated.
+    /// followed by @ip:port or @host:port. Implies --iroh. May be repeated.
     #[cfg(feature = "iroh")]
     #[arg(long, value_parser = parse_iroh_peer)]
-    iroh_peer: Vec<borax_network::iroh::EndpointAddr>,
+    iroh_peer: Vec<borax_network::iroh::DialAddress>,
+    /// UDP port for the iroh endpoint. Set it on a node that others are
+    /// pointed at by address; otherwise the system chooses one.
+    #[cfg(feature = "iroh")]
+    #[arg(long)]
+    iroh_port: Option<u16>,
+    /// Where to tell other nodes the iroh endpoint is, as ip:port or
+    /// host:port: a public address or DNS name. May be repeated.
+    #[cfg(feature = "iroh")]
+    #[arg(long)]
+    iroh_advertise: Vec<String>,
     /// With iroh, do not use the public relays or address lookup.
     #[cfg(feature = "iroh")]
     #[arg(long)]
@@ -103,8 +113,8 @@ struct Run {
 }
 
 #[cfg(feature = "iroh")]
-fn parse_iroh_peer(text: &str) -> Result<borax_network::iroh::EndpointAddr, String> {
-    borax_network::iroh::parse_address(text)
+fn parse_iroh_peer(text: &str) -> Result<borax_network::iroh::DialAddress, String> {
+    borax_network::iroh::DialAddress::parse(text)
         .ok_or_else(|| format!("`{text}` is not an endpoint id or id@ip:port"))
 }
 
@@ -114,7 +124,10 @@ fn identity_path(data_dir: &std::path::Path) -> PathBuf {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,iroh=warn,tracing=warn"),
+    )
+    .init();
 
     match Cli::parse().command {
         Command::Init(args) => init(args),
@@ -174,10 +187,13 @@ async fn run(args: Run) -> Result<()> {
     };
 
     #[cfg(feature = "iroh")]
-    let iroh = (args.iroh || !args.iroh_peer.is_empty()).then_some(node::IrohOptions {
-        peers: args.iroh_peer,
-        direct_only: args.iroh_direct,
-    });
+    let iroh = (args.iroh || !args.iroh_peer.is_empty() || !args.iroh_advertise.is_empty())
+        .then_some(node::IrohOptions {
+            peers: args.iroh_peer,
+            direct_only: args.iroh_direct,
+            port: args.iroh_port,
+            advertise: args.iroh_advertise,
+        });
 
     let mut options = NodeOptions::new(args.data_dir, chain, identity);
     options.node.produce_blocks = args.validator;
@@ -200,6 +216,14 @@ async fn run(args: Run) -> Result<()> {
     #[cfg(feature = "iroh")]
     if let Some(address) = &running.iroh_addr {
         println!("iroh endpoint:  {}", address.id);
+        // What a node without address lookup, such as an embedded one,
+        // needs in order to dial this node.
+        for socket in address
+            .ip_addrs()
+            .filter(|socket| !socket.ip().is_unspecified())
+        {
+            println!("iroh address:   {}@{socket}", address.id);
+        }
     }
 
     // The runner already logs what the node does; here we only wait for

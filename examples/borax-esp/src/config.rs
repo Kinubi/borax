@@ -7,14 +7,13 @@
 //! |-----------------|------------------------------------------------------|
 //! | `WIFI_SSID`     | network to join (required)                           |
 //! | `WIFI_PASS`     | its password (required)                              |
-//! | `BORAX_PEERS`     | nodes to dial: comma-separated `host:port` (required to be of any use) |
+//! | `BORAX_PEERS`     | nodes to stay connected to: comma-separated iroh addresses, each an endpoint id followed by `@ip:port` or `@host:port` |
 //! | `BORAX_GENESIS`   | path to the chain's genesis file; the development chain if unset |
 //! | `BORAX_VALIDATOR` | set to `1` to propose blocks                         |
-//! | `BORAX_LISTEN`    | TCP port to accept connections on; none if unset     |
-
-use std::net::{SocketAddr, ToSocketAddrs};
+//! | `BORAX_PORT`      | UDP port the iroh endpoint binds; 4001 if unset      |
 
 use borax_core::genesis::Genesis;
+use borax_network::iroh::DialAddress;
 
 use crate::Error;
 
@@ -24,11 +23,13 @@ const GENESIS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/genesis.json"
 pub struct Config {
     pub wifi_ssid: &'static str,
     pub wifi_password: &'static str,
-    /// As written in `BORAX_PEERS`; resolved once the network is up.
-    pub peers: Vec<&'static str>,
+    /// iroh endpoints to stay connected to.
+    pub peers: Vec<DialAddress>,
     pub genesis: Genesis,
     pub validator: bool,
-    pub listen_port: Option<u16>,
+    /// UDP port for the iroh endpoint. Fixed, so that the device's address
+    /// stays the same across restarts.
+    pub port: u16,
 }
 
 impl Config {
@@ -45,43 +46,36 @@ impl Config {
             genesis
         };
 
-        let listen_port = match option_env!("BORAX_LISTEN") {
-            Some(port) => Some(
-                port.parse()
-                    .map_err(|_| Error::Config("BORAX_LISTEN is not a port number"))?,
-            ),
-            None => None,
-        };
+        let mut peers = Vec::new();
+        for peer in option_env!("BORAX_PEERS").unwrap_or("").split(',') {
+            let peer = peer.trim();
+            if peer.is_empty() {
+                continue;
+            }
+            // The firmware has no address lookup, so an endpoint id on its
+            // own could never be dialled.
+            peers.push(
+                DialAddress::parse(peer)
+                    .filter(DialAddress::has_location)
+                    .ok_or(Error::Config(
+                        "BORAX_PEERS has an entry that is not ID@HOST:PORT",
+                    ))?,
+            );
+        }
 
         Ok(Self {
             wifi_ssid: option_env!("WIFI_SSID").ok_or(Error::Config("WIFI_SSID was not set"))?,
             wifi_password: option_env!("WIFI_PASS")
                 .ok_or(Error::Config("WIFI_PASS was not set"))?,
-            peers: option_env!("BORAX_PEERS")
-                .unwrap_or("")
-                .split(',')
-                .map(str::trim)
-                .filter(|peer| !peer.is_empty())
-                .collect(),
+            peers,
             genesis,
             validator: option_env!("BORAX_VALIDATOR") == Some("1"),
-            listen_port,
+            port: match option_env!("BORAX_PORT") {
+                Some(port) => port
+                    .parse()
+                    .map_err(|_| Error::Config("BORAX_PORT is not a port number"))?,
+                None => 4001,
+            },
         })
-    }
-
-    /// Looks up the configured peers. Names that do not resolve are
-    /// skipped with a warning.
-    pub fn resolve_peers(&self) -> Vec<SocketAddr> {
-        let mut resolved = Vec::new();
-        for peer in &self.peers {
-            match peer.to_socket_addrs() {
-                Ok(mut addresses) => match addresses.find(SocketAddr::is_ipv4) {
-                    Some(address) => resolved.push(address),
-                    None => log::warn!("peer {peer} has no IPv4 address"),
-                },
-                Err(error) => log::warn!("could not resolve peer {peer}: {error}"),
-            }
-        }
-        resolved
     }
 }
