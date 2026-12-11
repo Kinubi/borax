@@ -207,10 +207,12 @@ A bootstrap node that others reach by address rather than by id alone
 needs a fixed iroh port, and can be given a DNS name:
 
 ```sh
-borax-runtime run ... --iroh --iroh-port 4002
+borax-runtime run ... --iroh --iroh-port 4002 \
+    --iroh-advertise bridge.example.com:4002
 ```
 
-Others then name it as `<endpoint id>@bridge.example.com:4002`. The name
+Others then name it as `<endpoint id>@bridge.example.com:4002`, and the
+node hands that same address to peers who ask it whom else to connect to. The name
 is looked up each time they connect, so the node can move to another
 address without anyone being reconfigured. The endpoint id is still
 required: it is the node's public key and what the connection is checked

@@ -57,7 +57,7 @@ borax-runtime init     [--data-dir DIR] [--genesis FILE] [--chain-id N] [--balan
 borax-runtime run      [--data-dir DIR] (--genesis FILE | --dev) [--validator]
                     [--listen ADDR]... [--peer ADDR]...
                     [--advertise ADDR]... [--no-discovery]
-                    [--iroh] [--iroh-peer ID[@HOST:PORT]]... [--iroh-port N]
+                    [--iroh] [--iroh-peer ID[@HOST:PORT]]... [--iroh-port N] [--iroh-advertise HOST:PORT]...
                     [--iroh-direct]
                     [--block-retention N]
 borax-runtime address  [--data-dir DIR]
@@ -96,7 +96,9 @@ borax-runtime run --genesis genesis.json --listen /ip4/127.0.0.1/tcp/0 \
 
 An `--iroh-peer` may also carry where to find the endpoint, as
 `<endpoint id>@<ip or host name>:<port>`. For that to stay valid, start
-the node being pointed at with `--iroh-port N`, which fixes its UDP port.
+the node being pointed at with `--iroh-port N`, which fixes its UDP port. `--iroh-advertise HOST:PORT` makes the node
+give that public address or DNS name to others in place of its local
+addresses.
 
 The first node is now a peer on both networks. Blocks from its libp2p
 peers, including embedded devices running `borax-esp`, reach its iroh

@@ -98,6 +98,11 @@ struct Run {
     #[cfg(feature = "iroh")]
     #[arg(long)]
     iroh_port: Option<u16>,
+    /// Where to tell other nodes the iroh endpoint is, as ip:port or
+    /// host:port: a public address or DNS name. May be repeated.
+    #[cfg(feature = "iroh")]
+    #[arg(long)]
+    iroh_advertise: Vec<String>,
     /// With iroh, do not use the public relays or address lookup.
     #[cfg(feature = "iroh")]
     #[arg(long)]
@@ -119,7 +124,10 @@ fn identity_path(data_dir: &std::path::Path) -> PathBuf {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,iroh=warn,tracing=warn")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,iroh=warn,tracing=warn"),
+    )
+    .init();
 
     match Cli::parse().command {
         Command::Init(args) => init(args),
@@ -179,11 +187,13 @@ async fn run(args: Run) -> Result<()> {
     };
 
     #[cfg(feature = "iroh")]
-    let iroh = (args.iroh || !args.iroh_peer.is_empty()).then_some(node::IrohOptions {
-        peers: args.iroh_peer,
-        direct_only: args.iroh_direct,
-        port: args.iroh_port,
-    });
+    let iroh = (args.iroh || !args.iroh_peer.is_empty() || !args.iroh_advertise.is_empty())
+        .then_some(node::IrohOptions {
+            peers: args.iroh_peer,
+            direct_only: args.iroh_direct,
+            port: args.iroh_port,
+            advertise: args.iroh_advertise,
+        });
 
     let mut options = NodeOptions::new(args.data_dir, chain, identity);
     options.node.produce_blocks = args.validator;
@@ -206,6 +216,14 @@ async fn run(args: Run) -> Result<()> {
     #[cfg(feature = "iroh")]
     if let Some(address) = &running.iroh_addr {
         println!("iroh endpoint:  {}", address.id);
+        // What a node without address lookup, such as an embedded one,
+        // needs in order to dial this node.
+        for socket in address
+            .ip_addrs()
+            .filter(|socket| !socket.ip().is_unspecified())
+        {
+            println!("iroh address:   {}@{socket}", address.id);
+        }
     }
 
     // The runner already logs what the node does; here we only wait for

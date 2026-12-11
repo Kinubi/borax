@@ -65,6 +65,13 @@ pub struct IrohConfig {
     /// fine for a node that only dials out. A node others are pointed at
     /// by address needs a fixed port.
     pub port: Option<u16>,
+    /// Where to tell other nodes this endpoint is, each as `ip:port` or
+    /// `host:port`. With [`Reach::Direct`] these replace the local socket
+    /// addresses the endpoint would otherwise give out, which is needed
+    /// behind a forwarded port, for a DNS name, and on platforms where
+    /// iroh cannot list the network interfaces. With [`Reach::Public`]
+    /// they are given out as well as the bare endpoint id.
+    pub advertise: Vec<String>,
     /// Endpoints to connect to and stay connected to.
     pub dial: Vec<DialAddress>,
     /// How long to wait before reconnecting to an endpoint from `dial`.
@@ -83,6 +90,7 @@ impl IrohConfig {
             secret_key,
             reach: Reach::Public,
             port: None,
+            advertise: Vec::new(),
             dial: Vec::new(),
             redial_interval: Duration::from_secs(15),
             crypto_provider: None,
@@ -139,6 +147,13 @@ impl DialAddress {
         self.address.id
     }
 
+    /// Whether the address says where the endpoint is, as a socket address
+    /// or a host name. An address without one can only be dialled by an
+    /// endpoint with address lookup, that is, with [`Reach::Public`].
+    pub fn has_location(&self) -> bool {
+        self.host.is_some() || self.address.ip_addrs().next().is_some()
+    }
+
     /// The address to hand to iroh, with the host name, if there is one,
     /// looked up now.
     pub async fn resolve(&self) -> io::Result<EndpointAddr> {
@@ -173,11 +188,29 @@ impl From<EndpointAddr> for DialAddress {
 
 /// The addresses to give other nodes for `endpoint`: the bare endpoint id
 /// with [`Reach::Public`], where address lookup does the rest, and one
-/// `id@ip:port` per local socket address with [`Reach::Direct`].
-fn advertised(endpoint: &Endpoint, reach: Reach) -> Vec<PeerAddress> {
+/// `id@ip:port` per local socket address with [`Reach::Direct`]. Locations
+/// from [`IrohConfig::advertise`] take the place of the local addresses.
+fn advertised(endpoint: &Endpoint, reach: Reach, advertise: &[String]) -> Vec<PeerAddress> {
     let address = endpoint.addr();
+    let configured: Vec<PeerAddress> = advertise
+        .iter()
+        .map(|location| format!("{}@{location}", address.id))
+        .filter(|text| {
+            let valid = DialAddress::parse(text).is_some_and(|parsed| parsed.has_location());
+            if !valid {
+                log::warn!("not advertising {text}: not an ip:port or host:port");
+            }
+            valid
+        })
+        .map(|text| PeerAddress::new(TRANSPORT_IROH, text))
+        .collect();
     match reach {
-        Reach::Public => vec![PeerAddress::new(TRANSPORT_IROH, address.id.to_string())],
+        Reach::Public => {
+            let mut addresses = vec![PeerAddress::new(TRANSPORT_IROH, address.id.to_string())];
+            addresses.extend(configured);
+            addresses
+        }
+        Reach::Direct if !configured.is_empty() => configured,
         Reach::Direct => address
             .ip_addrs()
             .filter(|socket| !socket.ip().is_unspecified())
@@ -380,7 +413,7 @@ impl IrohTransport {
             }
         }));
 
-        let pending = advertised(&endpoint, config.reach)
+        let pending = advertised(&endpoint, config.reach, &config.advertise)
             .into_iter()
             .map(TransportEvent::LocalAddress)
             .collect();

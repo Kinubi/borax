@@ -58,6 +58,7 @@ async fn followers_sync_and_a_transaction_is_included() {
             peers: Vec::new(),
             direct_only: true,
             port: None,
+            advertise: Vec::new(),
         });
     }
     let validator = node::start(validator_options).await.unwrap();
@@ -87,6 +88,7 @@ async fn followers_sync_and_a_transaction_is_included() {
             peers: vec![validator.iroh_addr.clone().unwrap().into()],
             direct_only: true,
             port: None,
+            advertise: Vec::new(),
         });
         node::start(roaming_options).await.unwrap()
     };

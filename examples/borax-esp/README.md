@@ -54,7 +54,8 @@ cargo run -p borax-runtime -- run --dev --validator --iroh --iroh-direct \
     --iroh-port 4002
 ```
 
-It prints its iroh endpoint id. Then, from this directory, build, flash and
+It prints its iroh endpoint id, and an `iroh address` line for each
+network interface in the form the device needs. Then, from this directory, build, flash and
 watch the device, giving it that id and the computer's address, or a host
 name the device can resolve, and iroh port:
 

@@ -162,6 +162,9 @@ async fn node(config: Config, nvs: EspDefaultNvsPartition, address: IpAddr) -> R
     let mut iroh_config = IrohConfig::new(identity::load_or_create_iroh_key(nvs.clone())?);
     iroh_config.reach = Reach::Direct;
     iroh_config.dial = config.peers;
+    // iroh cannot list the network interfaces here, so tell it what to
+    // give other nodes as this one's address.
+    iroh_config.advertise = vec![SocketAddr::new(address, config.port).to_string()];
     if iroh_config.dial.is_empty() {
         log::warn!("no peers configured (BORAX_PEERS); the node will only accept connections");
     }

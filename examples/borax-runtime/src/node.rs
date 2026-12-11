@@ -46,6 +46,8 @@ pub struct IrohOptions {
     pub peers: Vec<borax_network::iroh::DialAddress>,
     /// UDP port for the iroh endpoint; chosen by the system if `None`.
     pub port: Option<u16>,
+    /// Where to tell other nodes the iroh endpoint is, as `host:port`.
+    pub advertise: Vec<String>,
     /// Skip the public relays and address lookup; reach peers by socket
     /// address only.
     pub direct_only: bool,
@@ -161,6 +163,7 @@ pub async fn start(options: NodeOptions) -> Result<RunningNode> {
             )?);
             config.dial = iroh_options.peers;
             config.port = iroh_options.port;
+            config.advertise = iroh_options.advertise;
             if iroh_options.direct_only {
                 config.reach = Reach::Direct;
             }

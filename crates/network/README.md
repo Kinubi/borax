@@ -91,7 +91,8 @@ what you want on a LAN. A node behind a forwarded port should set
 `Libp2pConfig::advertise` to its public address. An iroh endpoint
 advertises its endpoint id, which is enough for others to find it. Set
 `IrohConfig::port` on an endpoint that others are pointed at by address,
-so that the address stays the same across restarts.
+so that the address stays the same across restarts, and
+`IrohConfig::advertise` to give out a public address or DNS name.
 
 ### Starting a driver
 

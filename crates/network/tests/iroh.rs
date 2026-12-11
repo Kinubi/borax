@@ -156,13 +156,46 @@ async fn an_endpoint_is_dialled_by_host_name_on_a_fixed_port() {
     common::round_trip(&node_b, &node_a, 70).await;
 }
 
+#[tokio::test]
+async fn a_configured_address_is_advertised_in_place_of_the_local_ones() {
+    let (alice, bob) = (identity(1), identity(2));
+
+    let port = std::net::UdpSocket::bind("0.0.0.0:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    let mut config = direct();
+    config.port = Some(port);
+    config.advertise = vec![format!("localhost:{port}"), "not a location".into()];
+    let endpoint = iroh::bind(&config).await.unwrap();
+    let endpoint_id = endpoint.id();
+    let network_a = IrohNetwork::new(endpoint, &alice, local_node(), config).unwrap();
+    let (node_a, commands, events) = node(&alice);
+    tokio::spawn(network_a.run(commands, events));
+
+    let address = node_a.local_address().await;
+    assert_eq!(address.address, format!("{endpoint_id}@localhost:{port}"));
+
+    let config = direct();
+    let endpoint = iroh::bind(&config).await.unwrap();
+    let network_b = IrohNetwork::new(endpoint, &bob, local_node(), config).unwrap();
+    let (node_b, commands, events) = node(&bob);
+    tokio::spawn(network_b.run(commands, events));
+
+    node_b.dial(address, &node_a).await;
+    common::round_trip(&node_b, &node_a, 80).await;
+}
+
 #[test]
 fn dial_addresses_are_read_strictly() {
     let id = SecretKey::generate().public();
     let parse = |location: &str| iroh::DialAddress::parse(&format!("{id}{location}"));
 
-    assert!(parse("").is_some());
-    assert!(parse("@192.0.2.1:4001").is_some());
+    assert!(parse("").is_some_and(|address| !address.has_location()));
+    assert!(parse("@192.0.2.1:4001").is_some_and(|address| address.has_location()));
+    assert!(parse("@bridge.example.com:4001").is_some_and(|address| address.has_location()));
     assert!(parse("@[2001:db8::1]:4001").is_some());
     assert!(parse("@bridge.example.com:4001").is_some());
 

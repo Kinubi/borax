@@ -52,9 +52,15 @@ impl Config {
             if peer.is_empty() {
                 continue;
             }
-            peers.push(DialAddress::parse(peer).ok_or(Error::Config(
-                "BORAX_PEERS has an entry that is not ID@HOST:PORT",
-            ))?);
+            // The firmware has no address lookup, so an endpoint id on its
+            // own could never be dialled.
+            peers.push(
+                DialAddress::parse(peer)
+                    .filter(DialAddress::has_location)
+                    .ok_or(Error::Config(
+                        "BORAX_PEERS has an entry that is not ID@HOST:PORT",
+                    ))?,
+            );
         }
 
         Ok(Self {
