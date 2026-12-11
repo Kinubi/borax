@@ -50,7 +50,7 @@ async fn a_dual_stack_node_serves_peers_on_both_transports() {
     // over iroh.
     let mut iroh_config = IrohConfig::new(SecretKey::generate());
     iroh_config.reach = Reach::Direct;
-    iroh_config.dial = vec![iroh_address];
+    iroh_config.dial = vec![iroh_address.into()];
     let endpoint = iroh::bind(&iroh_config).await.unwrap();
     let roaming_network = IrohNetwork::new(endpoint, &roaming, local_node(), iroh_config).unwrap();
     let (roaming_node, commands, events) = node(&roaming);

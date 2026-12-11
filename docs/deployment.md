@@ -203,6 +203,20 @@ work. By default this uses the public relays and address lookup run by
 the iroh project; `--iroh-direct` turns that off for networks that must
 not depend on them, at the cost of needing socket addresses again.
 
+A bootstrap node that others reach by address rather than by id alone
+needs a fixed iroh port, and can be given a DNS name:
+
+```sh
+borax-runtime run ... --iroh --iroh-port 4002
+```
+
+Others then name it as `<endpoint id>@bridge.example.com:4002`. The name
+is looked up each time they connect, so the node can move to another
+address without anyone being reconfigured. The endpoint id is still
+required: it is the node's public key and what the connection is checked
+against, so a DNS name that has been pointed elsewhere cannot stand in for
+the node.
+
 ## 4. Join as a follower
 
 A follower keeps the chain and checks every block, and can serve wallets
@@ -287,18 +301,19 @@ into the firmware:
 cd examples/borax-esp
 WIFI_SSID=... WIFI_PASS=... \
 BORAX_GENESIS=/path/to/genesis.json \
-BORAX_PEERS=<endpoint id>@203.0.113.7:<port> \
+BORAX_PEERS=<endpoint id>@bridge.example.com:4002 \
 cargo run
 ```
 
 The board joins Wi-Fi, sets its clock by SNTP, connects to the peers and
 follows the chain, keeping the last 256 blocks. It speaks iroh only, and
 for now without relays or address lookup, so `BORAX_PEERS` must name iroh
-endpoints by id and socket address, and the board must be able to exchange
-UDP with them. The peer to give it is a node started with `--iroh`: a
+endpoints by id and by `host:port` or `ip:port`, and the board must be able
+to exchange UDP with them. The peer to give it is a node started with `--iroh`: a
 bootstrap node on the internet, or a desktop node on the same LAN. That
 node is on libp2p as well and carries blocks and transactions between the
-board and everyone else.
+board and everyone else. From that one peer the board learns the iroh
+addresses of others and connects to them itself.
 
 The board logs its own iroh address at startup. Its endpoint id is kept in
 flash and its port is fixed, so the address can be given to other nodes as

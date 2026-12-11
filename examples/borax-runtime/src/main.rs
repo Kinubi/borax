@@ -89,10 +89,15 @@ struct Run {
     #[arg(long)]
     iroh: bool,
     /// iroh endpoint to stay connected to, as an endpoint id, optionally
-    /// followed by @ip:port. Implies --iroh. May be repeated.
+    /// followed by @ip:port or @host:port. Implies --iroh. May be repeated.
     #[cfg(feature = "iroh")]
     #[arg(long, value_parser = parse_iroh_peer)]
-    iroh_peer: Vec<borax_network::iroh::EndpointAddr>,
+    iroh_peer: Vec<borax_network::iroh::DialAddress>,
+    /// UDP port for the iroh endpoint. Set it on a node that others are
+    /// pointed at by address; otherwise the system chooses one.
+    #[cfg(feature = "iroh")]
+    #[arg(long)]
+    iroh_port: Option<u16>,
     /// With iroh, do not use the public relays or address lookup.
     #[cfg(feature = "iroh")]
     #[arg(long)]
@@ -103,8 +108,8 @@ struct Run {
 }
 
 #[cfg(feature = "iroh")]
-fn parse_iroh_peer(text: &str) -> Result<borax_network::iroh::EndpointAddr, String> {
-    borax_network::iroh::parse_address(text)
+fn parse_iroh_peer(text: &str) -> Result<borax_network::iroh::DialAddress, String> {
+    borax_network::iroh::DialAddress::parse(text)
         .ok_or_else(|| format!("`{text}` is not an endpoint id or id@ip:port"))
 }
 
@@ -177,6 +182,7 @@ async fn run(args: Run) -> Result<()> {
     let iroh = (args.iroh || !args.iroh_peer.is_empty()).then_some(node::IrohOptions {
         peers: args.iroh_peer,
         direct_only: args.iroh_direct,
+        port: args.iroh_port,
     });
 
     let mut options = NodeOptions::new(args.data_dir, chain, identity);

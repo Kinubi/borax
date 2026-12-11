@@ -7,13 +7,13 @@
 //! |-----------------|------------------------------------------------------|
 //! | `WIFI_SSID`     | network to join (required)                           |
 //! | `WIFI_PASS`     | its password (required)                              |
-//! | `BORAX_PEERS`     | nodes to stay connected to: comma-separated iroh addresses, each an endpoint id followed by `@ip:port` |
+//! | `BORAX_PEERS`     | nodes to stay connected to: comma-separated iroh addresses, each an endpoint id followed by `@ip:port` or `@host:port` |
 //! | `BORAX_GENESIS`   | path to the chain's genesis file; the development chain if unset |
 //! | `BORAX_VALIDATOR` | set to `1` to propose blocks                         |
 //! | `BORAX_PORT`      | UDP port the iroh endpoint binds; 4001 if unset      |
 
 use borax_core::genesis::Genesis;
-use borax_network::iroh::{EndpointAddr, parse_address};
+use borax_network::iroh::DialAddress;
 
 use crate::Error;
 
@@ -24,7 +24,7 @@ pub struct Config {
     pub wifi_ssid: &'static str,
     pub wifi_password: &'static str,
     /// iroh endpoints to stay connected to.
-    pub peers: Vec<EndpointAddr>,
+    pub peers: Vec<DialAddress>,
     pub genesis: Genesis,
     pub validator: bool,
     /// UDP port for the iroh endpoint. Fixed, so that the device's address
@@ -52,8 +52,8 @@ impl Config {
             if peer.is_empty() {
                 continue;
             }
-            peers.push(parse_address(peer).ok_or(Error::Config(
-                "BORAX_PEERS has an entry that is not ID@IP:PORT",
+            peers.push(DialAddress::parse(peer).ok_or(Error::Config(
+                "BORAX_PEERS has an entry that is not ID@HOST:PORT",
             ))?);
         }
 

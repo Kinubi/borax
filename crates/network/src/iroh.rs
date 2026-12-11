@@ -61,8 +61,12 @@ pub struct IrohConfig {
     /// stays the same.
     pub secret_key: SecretKey,
     pub reach: Reach,
+    /// The UDP port to bind. `None` lets the system choose one, which is
+    /// fine for a node that only dials out. A node others are pointed at
+    /// by address needs a fixed port.
+    pub port: Option<u16>,
     /// Endpoints to connect to and stay connected to.
-    pub dial: Vec<EndpointAddr>,
+    pub dial: Vec<DialAddress>,
     /// How long to wait before reconnecting to an endpoint from `dial`.
     pub redial_interval: Duration,
     /// The TLS implementation to use. `None` selects iroh's usual one,
@@ -78,6 +82,7 @@ impl IrohConfig {
         Self {
             secret_key,
             reach: Reach::Public,
+            port: None,
             dial: Vec::new(),
             redial_interval: Duration::from_secs(15),
             crypto_provider: None,
@@ -86,18 +91,83 @@ impl IrohConfig {
     }
 }
 
-/// Reads an endpoint address written as an endpoint id, optionally followed
-/// by `@ip:port`. This is the form iroh addresses take in a
-/// [`PeerAddress`].
-pub fn parse_address(text: &str) -> Option<EndpointAddr> {
-    let (id, socket) = match text.split_once('@') {
-        Some((id, socket)) => (id, Some(socket)),
-        None => (text, None),
-    };
-    let endpoint = EndpointAddr::new(id.parse::<EndpointId>().ok()?);
-    match socket {
-        Some(socket) => Some(endpoint.with_ip_addr(socket.parse().ok()?)),
-        None => Some(endpoint),
+/// An iroh endpoint to dial: its id and, optionally, where to find it.
+///
+/// Written as an endpoint id, optionally followed by `@ip:port` or
+/// `@host:port`. This is the form iroh addresses take in a
+/// [`PeerAddress`]. A host name is looked up each time the endpoint is
+/// dialled, so the endpoint can move to another address without anyone
+/// who dials it being reconfigured.
+///
+/// The endpoint id is always required. It is the endpoint's public key,
+/// and it is what a connection is authenticated against, so a host name
+/// that has been pointed somewhere else cannot stand in for the endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialAddress {
+    address: EndpointAddr,
+    host: Option<(String, u16)>,
+}
+
+impl DialAddress {
+    /// Reads an address in the form described on [`DialAddress`].
+    pub fn parse(text: &str) -> Option<Self> {
+        let (id, location) = match text.split_once('@') {
+            Some((id, location)) => (id, Some(location)),
+            None => (text, None),
+        };
+        let address = EndpointAddr::new(id.parse::<EndpointId>().ok()?);
+        let Some(location) = location else {
+            return Some(address.into());
+        };
+        if let Ok(socket) = location.parse() {
+            return Some(address.with_ip_addr(socket).into());
+        }
+        let (host, port) = location.rsplit_once(':')?;
+        let valid = !host.is_empty()
+            && host.len() <= 253
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+        valid.then_some(Self {
+            address,
+            host: Some((host.to_owned(), port.parse().ok()?)),
+        })
+    }
+
+    /// The endpoint this address is for.
+    pub fn id(&self) -> EndpointId {
+        self.address.id
+    }
+
+    /// The address to hand to iroh, with the host name, if there is one,
+    /// looked up now.
+    pub async fn resolve(&self) -> io::Result<EndpointAddr> {
+        let Some((host, port)) = self.host.clone() else {
+            return Ok(self.address.clone());
+        };
+        // The system resolver blocks, and is the one resolver every
+        // platform this driver runs on has.
+        let sockets = tokio::task::spawn_blocking(move || {
+            std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))
+                .map(|sockets| sockets.collect::<Vec<_>>())
+        })
+        .await
+        .map_err(io::Error::other)??;
+        if sockets.is_empty() {
+            return Err(io::Error::other("the host name has no address"));
+        }
+        Ok(sockets
+            .into_iter()
+            .fold(self.address.clone(), EndpointAddr::with_ip_addr))
+    }
+}
+
+impl From<EndpointAddr> for DialAddress {
+    fn from(address: EndpointAddr) -> Self {
+        Self {
+            address,
+            host: None,
+        }
     }
 }
 
@@ -156,12 +226,26 @@ pub async fn bind(config: &IrohConfig) -> Result<Endpoint, NetworkError> {
     if let Some(provider) = &config.crypto_provider {
         builder = builder.crypto_provider(provider.clone());
     }
+    if let Some(port) = config.port {
+        builder = builder
+            .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))
+            .map_err(|error| NetworkError::Config(error.to_string()))?;
+    }
     builder
         .secret_key(config.secret_key.clone())
         .alpns(vec![ALPN.to_vec()])
         .bind()
         .await
         .map_err(|error| NetworkError::Config(error.to_string()))
+}
+
+/// Looks `address` up if it names a host, then connects to it.
+async fn connect(endpoint: &Endpoint, address: &DialAddress) -> io::Result<Connection> {
+    let resolved = address.resolve().await?;
+    endpoint
+        .connect(resolved, ALPN)
+        .await
+        .map_err(io::Error::other)
 }
 
 /// A Borax network driver over iroh.
@@ -308,7 +392,7 @@ impl IrohTransport {
             let interval = config.redial_interval;
             tokio::spawn(cancel.clone().run_until_cancelled_owned(async move {
                 loop {
-                    match endpoint.connect(address.clone(), ALPN).await {
+                    match connect(&endpoint, &address).await {
                         Ok(connection) => {
                             let sent = report.send(Report::Connected {
                                 connection: connection.clone(),
@@ -319,7 +403,9 @@ impl IrohTransport {
                             }
                             connection.closed().await;
                         }
-                        Err(error) => log::debug!("could not connect to {}: {error}", address.id),
+                        Err(error) => {
+                            log::debug!("could not connect to {}: {error}", address.id())
+                        }
                     }
                     tokio::time::sleep(interval).await;
                 }
@@ -481,26 +567,26 @@ impl Transport for IrohTransport {
         if address.transport != TRANSPORT_IROH {
             return;
         }
-        let Some(address) = parse_address(&address.address) else {
+        let Some(address) = DialAddress::parse(&address.address) else {
             return;
         };
         if self
             .connections
-            .contains_key(address.id.as_bytes().as_slice())
+            .contains_key(address.id().as_bytes().as_slice())
         {
             return;
         }
         let endpoint = self.endpoint.clone();
         let report = self.report.clone();
         tokio::spawn(self.cancel.clone().run_until_cancelled_owned(async move {
-            match endpoint.connect(address.clone(), ALPN).await {
+            match connect(&endpoint, &address).await {
                 Ok(connection) => {
                     let _ = report.send(Report::Connected {
                         connection,
                         dialer: true,
                     });
                 }
-                Err(error) => log::debug!("could not connect to {}: {error}", address.id),
+                Err(error) => log::debug!("could not connect to {}: {error}", address.id()),
             }
         }));
     }

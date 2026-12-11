@@ -40,7 +40,7 @@ Settings are compiled in:
 | variable | meaning |
 |---|---|
 | `WIFI_SSID`, `WIFI_PASS` | the network to join (WPA2) |
-| `BORAX_PEERS` | nodes to stay connected to: comma-separated iroh addresses, each an endpoint id followed by `@ip:port` |
+| `BORAX_PEERS` | nodes to stay connected to: comma-separated iroh addresses, each an endpoint id followed by `@ip:port` or `@host:port` |
 | `BORAX_GENESIS` | path to the chain's genesis file. Without it the firmware joins the built-in development chain |
 | `BORAX_VALIDATOR` | `1` to propose blocks when this device is selected |
 | `BORAX_PORT` | UDP port of the device's iroh endpoint; 4001 if unset |
@@ -50,16 +50,17 @@ on the same network, start a node with iroh enabled and without the public
 relays:
 
 ```sh
-cargo run -p borax-runtime -- run --dev --validator --iroh --iroh-direct
+cargo run -p borax-runtime -- run --dev --validator --iroh --iroh-direct \
+    --iroh-port 4002
 ```
 
 It prints its iroh endpoint id. Then, from this directory, build, flash and
-watch the device, giving it that id and the computer's address and iroh
-port:
+watch the device, giving it that id and the computer's address, or a host
+name the device can resolve, and iroh port:
 
 ```sh
 WIFI_SSID=mynetwork WIFI_PASS=secret \
-BORAX_PEERS=<endpoint id>@192.168.0.10:<port> cargo run
+BORAX_PEERS=<endpoint id>@192.168.0.10:4002 cargo run
 ```
 
 The device joins the network, sets its clock, connects to the node, syncs

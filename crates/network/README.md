@@ -72,7 +72,10 @@ connected to, to anyone who sends `Request::Peers`. Whoever receives a
 record can ask its drivers to connect (`NetworkCommand::Dial`).
 
 An address is a pair of a transport name and text in that transport's own
-format: a multiaddr for `libp2p`, an endpoint id for `iroh`. A
+format: a multiaddr for `libp2p`; for `iroh` an endpoint id, optionally
+followed by `@ip:port` or `@host:port` (`iroh::DialAddress`). A host name
+is looked up each time the endpoint is dialled, and the endpoint id is
+always required, since it is what the connection is checked against. A
 driver dials the addresses of its own transport and ignores the others, so
 one record can describe a node that is reachable in several ways, and a
 transport added later needs no change to the protocol.
@@ -86,7 +89,9 @@ the node's business (see `borax-node`).
 Listening on `0.0.0.0` advertises every local interface address, which is
 what you want on a LAN. A node behind a forwarded port should set
 `Libp2pConfig::advertise` to its public address. An iroh endpoint
-advertises its endpoint id, which is enough for others to find it.
+advertises its endpoint id, which is enough for others to find it. Set
+`IrohConfig::port` on an endpoint that others are pointed at by address,
+so that the address stays the same across restarts.
 
 ### Starting a driver
 
