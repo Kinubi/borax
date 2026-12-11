@@ -54,13 +54,37 @@ pub async fn connect(
 /// time, and a microcontroller starts at 1970. Returns the SNTP service,
 /// which must be kept alive to keep the clock disciplined.
 pub async fn sync_clock() -> Result<EspSntp<'static>, Error> {
+    report_network();
     let sntp = EspSntp::new_default().map_err(Error::Esp)?;
-    for _ in 0..600 {
+    for tick in 0..600 {
         if sntp.get_sync_status() == SyncStatus::Completed {
             log::info!("clock set from the network");
             return Ok(sntp);
         }
+        if tick % 100 == 99 {
+            log::warn!("still waiting for the time server");
+            report_network();
+        }
         Timer::after(Duration::from_millis(100)).await;
     }
     Err(Error::Config("no answer from the time server"))
+}
+
+/// Logs whether names resolve and how much memory is free, which is what
+/// to look at first when the clock or the network does not come up.
+fn report_network() {
+    use std::net::ToSocketAddrs;
+
+    match ("pool.ntp.org", 123).to_socket_addrs() {
+        Ok(mut addresses) => log::info!("pool.ntp.org resolves to {:?}", addresses.next()),
+        Err(error) => log::warn!("pool.ntp.org does not resolve: {error}"),
+    }
+    // SAFETY: reading heap statistics has no preconditions.
+    let (internal, external) = unsafe {
+        (
+            esp_idf_svc::sys::heap_caps_get_free_size(esp_idf_svc::sys::MALLOC_CAP_INTERNAL),
+            esp_idf_svc::sys::heap_caps_get_free_size(esp_idf_svc::sys::MALLOC_CAP_SPIRAM),
+        )
+    };
+    log::info!("free memory: {internal} bytes internal, {external} bytes external");
 }
