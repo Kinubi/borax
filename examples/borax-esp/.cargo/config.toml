@@ -8,6 +8,8 @@ rustflags = [ "--cfg",  "espidf_time64"]
 
 [unstable]
 build-std = ["std", "panic_abort"]
+# Builds the standard library for size as well.
+build-std-features = ["optimize_for_size"]
 
 [env]
 MCU = "esp32p4"

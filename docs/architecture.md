@@ -273,9 +273,9 @@ A runtime provides four things and one function that connects them.
 | `KeyValueStore` | sled | NVS flash |
 | `Identity` | key file | eFuse ECDSA key, or a key in NVS |
 | clock | system time | system time after SNTP |
-| transport | libp2p, optionally iroh | iroh (being ported; see the borax-esp README) |
+| transport | libp2p, optionally iroh | iroh, with a pure-Rust TLS backend |
 | configuration | command line | build-time environment |
-| executor | Tokio | one thread, `block_on` |
+| executor | Tokio | Tokio, single-threaded |
 
 To build another client, start from whichever is closer and replace the
 part that differs.

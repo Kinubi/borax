@@ -10,6 +10,7 @@ use borax_core::crypto::{
     Identity, Signature, Signer, SigningKey, VerifyingKey, sha256, signing_key_from_bytes,
 };
 use borax_core::errors::CryptoError;
+use borax_network::iroh::SecretKey;
 use esp_idf_hal::sys;
 use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs};
 use rand::Rng;
@@ -245,4 +246,29 @@ fn efuse_sign(
         return Err("psa_sign_hash failed");
     }
     Signature::from_slice(&signature).map_err(|_| "hardware returned an invalid signature")
+}
+
+const IROH_NAMESPACE: &str = "borax_iroh";
+
+/// The key behind the device's iroh endpoint id, created on first boot and
+/// kept in NVS so that the id, and with it the device's address, survives
+/// restarts. It is separate from the chain identity: iroh needs an Ed25519
+/// key, and the chain key is P-256.
+pub fn load_or_create_iroh_key(partition: EspDefaultNvsPartition) -> Result<SecretKey, Error> {
+    let nvs = EspNvs::new(partition, IROH_NAMESPACE, true).map_err(Error::Esp)?;
+
+    let mut stored = [0u8; 32];
+    if let Some(bytes) = nvs
+        .get_blob(SOFTWARE_KEY, &mut stored)
+        .map_err(Error::Esp)?
+        && let Ok(bytes) = <[u8; 32]>::try_from(&*bytes)
+    {
+        return Ok(SecretKey::from_bytes(&bytes));
+    }
+
+    let mut secret = [0u8; 32];
+    rand::rng().fill_bytes(&mut secret);
+    nvs.set_blob(SOFTWARE_KEY, &secret).map_err(Error::Esp)?;
+    log::info!("generated a new iroh key");
+    Ok(SecretKey::from_bytes(&secret))
 }

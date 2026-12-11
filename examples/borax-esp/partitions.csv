@@ -3,4 +3,4 @@
 # Name,   Type, SubType, Offset,  Size
 nvs,      data, nvs,     0x9000,  0x100000
 phy_init, data, phy,     ,        0x1000
-factory,  app,  factory, ,        0x400000
+factory,  app,  factory, ,        0x600000

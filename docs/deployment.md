@@ -280,29 +280,29 @@ stake stops counting at once and returns to the balance after
 
 ## 6. Embedded nodes
 
-`borax-esp` is a full node for ESP32 boards.
-
-> **Status.** The firmware is being moved to iroh and does not build at
-> this revision; use the `v0.1.0` tag for a working one. What follows
-> describes that version.
-
-Its settings are compiled into the firmware:
+`borax-esp` is a full node for ESP32 boards. Its settings are compiled
+into the firmware:
 
 ```sh
 cd examples/borax-esp
 WIFI_SSID=... WIFI_PASS=... \
 BORAX_GENESIS=/path/to/genesis.json \
-BORAX_PEERS=203.0.113.7:4001 \
-BORAX_LISTEN=4001 \
+BORAX_PEERS=<endpoint id>@203.0.113.7:<port> \
 cargo run
 ```
 
 The board joins Wi-Fi, sets its clock by SNTP, connects to the peers and
-follows the chain, keeping the last 256 blocks. It speaks TCP only, so it
-needs a node it can reach directly: a bootstrap node on the internet, or a
-desktop node on the same LAN that is itself connected to the rest. With
-`BORAX_LISTEN` set it also accepts connections and advertises the address
-Wi-Fi gave it, which other nodes on the LAN will find through discovery.
+follows the chain, keeping the last 256 blocks. It speaks iroh only, and
+for now without relays or address lookup, so `BORAX_PEERS` must name iroh
+endpoints by id and socket address, and the board must be able to exchange
+UDP with them. The peer to give it is a node started with `--iroh`: a
+bootstrap node on the internet, or a desktop node on the same LAN. That
+node is on libp2p as well and carries blocks and transactions between the
+board and everyone else.
+
+The board logs its own iroh address at startup. Its endpoint id is kept in
+flash and its port is fixed, so the address can be given to other nodes as
+an `--iroh-peer`.
 
 See the [borax-esp README](../examples/borax-esp/README.md) for hardware
 and key storage.

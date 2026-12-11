@@ -27,7 +27,7 @@ what a block means.
 | program | what it is |
 |---|---|
 | [`borax-runtime`](examples/borax-runtime) | A node for desktops and servers: sled, key files, libp2p and iroh. |
-| [`borax-esp`](examples/borax-esp) | The same node as firmware for the ESP32-P4: NVS flash and an eFuse key. Being ported to iroh; builds at the `v0.1.0` tag. |
+| [`borax-esp`](examples/borax-esp) | The same node as firmware for the ESP32-P4: NVS flash, an eFuse key, iroh for the network. |
 | [`borax-wallet`](examples/borax-wallet) | A command-line wallet. |
 
 The two runtimes are thin on purpose. Each is a few hundred lines that

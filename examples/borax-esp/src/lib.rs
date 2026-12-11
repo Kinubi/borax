@@ -7,7 +7,7 @@
 //! |---|---|---|
 //! | storage | sled | [`store`]: the NVS flash partition |
 //! | identity | key file | [`identity`]: an eFuse key, or a key in NVS |
-//! | network | rust-libp2p | the `lite` stack over [`socket`] |
+//! | network | rust-libp2p, optionally iroh | iroh, with the TLS backend in [`crypto`] |
 //! | clock | system time | system time, set by SNTP in [`wifi`] |
 //! | settings | command line | [`config`]: build-time environment |
 //!
@@ -15,20 +15,23 @@
 //! shared code in `borax-core` and `borax-node`.
 
 pub mod config;
+pub mod crypto;
+pub mod dns;
 pub mod identity;
 pub mod platform;
-pub mod socket;
 pub mod store;
 pub mod wifi;
 
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::thread;
 
 use borax_core::crypto::Identity;
 use borax_core::hex;
 use borax_network::hello::{LocalNode, PeerRole};
-use borax_network::lite::{LiteConfig, LiteNetwork};
+use borax_network::iroh::{Endpoint, IrohConfig, IrohNetwork, Reach};
+use borax_network::wire::ALPN;
 use borax_node::config::NodeConfig;
 use borax_node::engine::NodeEngine;
 use borax_node::runner::{self, NodeChannels};
@@ -36,8 +39,10 @@ use esp_idf_hal::peripherals::Peripherals;
 use esp_idf_hal::task::block_on;
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
-use esp_idf_svc::sys::EspError;
+use esp_idf_svc::sys::{self, EspError};
 use futures::future::{self, Either};
+use iroh::dns::DnsResolver;
+use iroh::endpoint::presets;
 
 use crate::config::Config;
 use crate::identity::DeviceIdentity;
@@ -45,8 +50,11 @@ use crate::platform::EspPlatform;
 use crate::store::NvsStore;
 
 /// The node and the network stack run on one thread with this much stack.
-/// Block validation and the Noise handshake are the deep call chains.
+/// Block validation and the QUIC handshake are the deep call chains.
 const NODE_STACK_SIZE: usize = 96 * 1024;
+/// Stack of the one extra thread Tokio keeps for blocking calls, which
+/// here are only name lookups.
+const BLOCKING_STACK_SIZE: usize = 8 * 1024;
 const CHANNEL_DEPTH: usize = 16;
 
 /// Why the node could not start or stopped.
@@ -73,33 +81,65 @@ impl std::error::Error for Error {}
 
 /// Brings the device up and runs the node. Returns only on failure.
 pub fn run() -> Result<(), Error> {
+    // Tokio wakes its event loop through an eventfd. ESP-IDF has those,
+    // but only once the driver for them is registered.
+    let eventfd = sys::esp_vfs_eventfd_config_t {
+        max_fds: 5,
+        ..Default::default()
+    };
+    // SAFETY: called once, before anything uses an eventfd, with a valid
+    // configuration that the call copies.
+    sys::esp!(unsafe { sys::esp_vfs_eventfd_register(&eventfd) }).map_err(Error::Esp)?;
+
     // The main task's stack is small; do the work on a thread sized for it.
     thread::Builder::new()
         .name("node".into())
         .stack_size(NODE_STACK_SIZE)
-        .spawn(|| block_on(node()))
+        .spawn(start)
         .map_err(|error| Error::Node(format!("could not start the node thread: {error}")))?
         .join()
         .map_err(|_| Error::Node("the node thread panicked".into()))?
 }
 
-async fn node() -> Result<(), Error> {
+fn start() -> Result<(), Error> {
     let config = Config::from_build_env()?;
     let peripherals = Peripherals::take().map_err(Error::Esp)?;
     let sys_loop = EspSystemEventLoop::take().map_err(Error::Esp)?;
     let nvs = EspDefaultNvsPartition::take().map_err(Error::Esp)?;
 
+    // Wi-Fi and the clock use ESP-IDF's own timers and need no runtime.
     // Both must outlive the node, so they are held until the end.
-    let station = wifi::connect(
-        peripherals.modem,
-        sys_loop,
-        nvs.clone(),
-        config.wifi_ssid,
-        config.wifi_password,
-    )
-    .await?;
-    let _sntp = wifi::sync_clock().await?;
+    let (station, _sntp) = block_on(async {
+        let station = wifi::connect(
+            peripherals.modem,
+            sys_loop,
+            nvs.clone(),
+            config.wifi_ssid,
+            config.wifi_password,
+        )
+        .await?;
+        let sntp = wifi::sync_clock().await?;
+        Ok::<_, Error>((station, sntp))
+    })?;
+    let address = station
+        .wifi()
+        .sta_netif()
+        .get_ip_info()
+        .map_err(Error::Esp)?
+        .ip;
 
+    // iroh needs Tokio. One thread is enough, and all the device can
+    // afford: every thread has its own stack.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .thread_stack_size(BLOCKING_STACK_SIZE)
+        .build()
+        .map_err(|error| Error::Node(format!("could not start the runtime: {error}")))?;
+    runtime.block_on(node(config, nvs, IpAddr::V4(address)))
+}
+
+async fn node(config: Config, nvs: EspDefaultNvsPartition, address: IpAddr) -> Result<(), Error> {
     let identity = DeviceIdentity::load(nvs.clone())?;
     log::info!(
         "chain address {}",
@@ -116,37 +156,37 @@ async fn node() -> Result<(), Error> {
         ..LocalNode::new(config.genesis.block().hash(), PeerRole::Node)
     };
 
-    // The network: the lite stack, dialling the configured peers. If the
-    // device listens, it tells other nodes the address Wi-Fi gave it, so
-    // that nodes it has never been told about can find it.
-    let advertise = match config.listen_port {
-        Some(port) => {
-            let ip = station
-                .wifi()
-                .sta_netif()
-                .get_ip_info()
-                .map_err(Error::Esp)?
-                .ip;
-            vec![SocketAddr::new(IpAddr::V4(ip), port)]
-        }
-        None => Vec::new(),
-    };
-    let lite_config = LiteConfig {
-        dial: config.resolve_peers(),
-        advertise,
-        ..LiteConfig::default()
-    };
-    if lite_config.dial.is_empty() {
+    // The network: an iroh endpoint that talks to other endpoints directly.
+    // The endpoint is built here rather than by `borax_network::iroh::bind`
+    // because the device needs its own TLS backend and name resolver.
+    let mut iroh_config = IrohConfig::new(identity::load_or_create_iroh_key(nvs.clone())?);
+    iroh_config.reach = Reach::Direct;
+    iroh_config.dial = config.peers;
+    if iroh_config.dial.is_empty() {
         log::warn!("no peers configured (BORAX_PEERS); the node will only accept connections");
     }
-    let mut network = LiteNetwork::new(EspPlatform, &identity, local, lite_config)
-        .map_err(|error| Error::Node(format!("network: {error}")))?;
-    if let Some(port) = config.listen_port {
-        let incoming = socket::listen(port)
-            .map_err(|error| Error::Node(format!("could not listen on port {port}: {error}")))?;
-        network = network.with_incoming(incoming);
-        log::info!("listening on port {port} as {}", network.peer_id());
+    let endpoint = Endpoint::builder(presets::Empty)
+        .crypto_provider(Arc::new(crypto::provider()))
+        .dns_resolver(DnsResolver::custom(dns::SystemResolver))
+        .secret_key(iroh_config.secret_key.clone())
+        .alpns(vec![ALPN.to_vec()])
+        .bind_addr(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), config.port))
+        .map_err(|error| Error::Node(format!("could not bind port {}: {error}", config.port)))?
+        .bind()
+        .await
+        .map_err(|error| Error::Node(format!("could not start iroh: {error}")))?;
+    // The address other nodes can be given to dial this one.
+    for socket in endpoint.bound_sockets() {
+        if socket.is_ipv4() {
+            log::info!(
+                "iroh address {}@{}",
+                endpoint.id(),
+                SocketAddr::new(address, socket.port())
+            );
+        }
     }
+    let network = IrohNetwork::new(endpoint, &identity, local, iroh_config)
+        .map_err(|error| Error::Node(format!("network: {error}")))?;
 
     // The node: the shared engine on NVS storage.
     let store = NvsStore::open(nvs).map_err(Error::Esp)?;
