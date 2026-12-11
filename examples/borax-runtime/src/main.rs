@@ -119,7 +119,7 @@ fn identity_path(data_dir: &std::path::Path) -> PathBuf {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,iroh=warn,tracing=warn")).init();
 
     match Cli::parse().command {
         Command::Init(args) => init(args),
