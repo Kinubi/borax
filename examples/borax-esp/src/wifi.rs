@@ -64,6 +64,16 @@ pub async fn sync_clock() -> Result<EspSntp<'static>, Error> {
         if tick % 100 == 99 {
             log::warn!("still waiting for the time server");
             report_network();
+            // The system service has had ten seconds. Ask directly, which
+            // also shows whether plain UDP sockets work at all.
+            match query_time_server() {
+                Ok(seconds) => {
+                    set_clock(seconds)?;
+                    log::info!("clock set by a direct query, {seconds} s since 1970");
+                    return Ok(sntp);
+                }
+                Err(error) => log::warn!("direct time query failed: {error}"),
+            }
         }
         Timer::after(Duration::from_millis(100)).await;
     }
@@ -87,4 +97,48 @@ fn report_network() {
         )
     };
     log::info!("free memory: {internal} bytes internal, {external} bytes external");
+}
+
+/// Sends one SNTP request over an ordinary UDP socket and returns the
+/// server's time in seconds since 1970.
+fn query_time_server() -> std::io::Result<u64> {
+    use std::net::{ToSocketAddrs, UdpSocket};
+
+    /// Seconds between the NTP epoch (1900) and the Unix epoch (1970).
+    const NTP_TO_UNIX: u64 = 2_208_988_800;
+
+    let server = ("pool.ntp.org", 123)
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| std::io::Error::other("the time server has no address"))?;
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+    let mut request = [0u8; 48];
+    request[0] = 0x1b; // version 3, client mode
+    socket.send_to(&request, server)?;
+    let mut reply = [0u8; 48];
+    let (length, _) = socket.recv_from(&mut reply)?;
+    if length < 48 {
+        return Err(std::io::Error::other("the time server sent a short reply"));
+    }
+    let seconds = u64::from(u32::from_be_bytes([
+        reply[40], reply[41], reply[42], reply[43],
+    ]));
+    seconds
+        .checked_sub(NTP_TO_UNIX)
+        .ok_or_else(|| std::io::Error::other("the time server sent a time before 1970"))
+}
+
+fn set_clock(seconds: u64) -> Result<(), Error> {
+    let time = esp_idf_svc::sys::timeval {
+        tv_sec: seconds as _,
+        tv_usec: 0,
+    };
+    // SAFETY: `time` is a valid timeval and the timezone argument may be null.
+    let result = unsafe { esp_idf_svc::sys::settimeofday(&time, core::ptr::null()) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(Error::Config("could not set the system clock"))
+    }
 }
