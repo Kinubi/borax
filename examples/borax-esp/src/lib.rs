@@ -213,6 +213,18 @@ async fn node(config: Config, nvs: EspDefaultNvsPartition, address: IpAddr) -> R
     };
 
     // Two futures, one thread: whichever finishes first ends the node.
+    // While the node catches up, or sets up connections in pure-Rust
+    // cryptography, this thread can stay busy for seconds on end. The
+    // system's idle task, which runs below every other task, then never
+    // gets a turn, and the task watchdog reports it. Stand aside briefly
+    // twice a second so that it does.
+    tokio::spawn(async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+
     let network = Box::pin(network.run(driver_commands, driver_events));
     let node = Box::pin(runner::run(engine, EspPlatform, channels));
     match future::select(network, node).await {
