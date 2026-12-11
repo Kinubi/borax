@@ -17,13 +17,12 @@
 //! |---------------|----------------------------------------------------------|
 //! | `std`         | `service`, `multi`, `client`, `io`, `error`              |
 //! | `libp2p`      | `libp2p`: rust-libp2p, for desktop and server nodes      |
-//! | `libp2p-lite` | `lite`: a small stack for microcontrollers that          |
-//! |               | interoperates with `libp2p`                              |
 //! | `iroh`        | `iroh`: for nodes that cannot accept inbound connections |
+//! | `iroh-core`   | `iroh` without a crypto backend, for embedded devices    |
 //!
 //! Each driver is a `service::Transport` (how to reach other machines)
 //! wrapped in a `service::Service` (the hello handshake, peer tracking,
-//! requests, limits and timeouts). All three therefore behave the same and
+//! requests, limits and timeouts). Both therefore behave the same and
 //! carry the same frames.
 //!
 //! `multi::MultiNetwork` joins several drivers into one. A node that runs
@@ -58,12 +57,10 @@ pub mod multi;
 #[cfg(feature = "std")]
 pub mod service;
 
-#[cfg(feature = "iroh")]
+#[cfg(feature = "iroh-core")]
 pub mod iroh;
 #[cfg(feature = "libp2p")]
 pub mod libp2p;
-#[cfg(feature = "libp2p-lite")]
-pub mod lite;
 
 pub use discovery::{PeerAddress, PeerRecord};
 pub use driver::{NetworkCommand, NetworkEvent};

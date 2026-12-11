@@ -280,8 +280,13 @@ stake stops counting at once and returns to the balance after
 
 ## 6. Embedded nodes
 
-`borax-esp` is a full node for ESP32 boards. Its settings are compiled
-into the firmware:
+`borax-esp` is a full node for ESP32 boards.
+
+> **Status.** The firmware is being moved to iroh and does not build at
+> this revision; use the `v0.1.0` tag for a working one. What follows
+> describes that version.
+
+Its settings are compiled into the firmware:
 
 ```sh
 cd examples/borax-esp

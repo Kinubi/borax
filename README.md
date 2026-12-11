@@ -15,7 +15,7 @@ It is three library crates and three example programs built from them.
 |---|---|---|
 | [`borax-core`](crates/core) | The consensus rules: transactions, blocks, the account ledger, staking, slashing, block validation and fork choice. Pure functions over plain data. | yes |
 | [`borax-node`](crates/node) | The node: chain storage, fork handling, sync, transaction pool, block production. A synchronous state machine with no I/O of its own. | yes |
-| [`borax-network`](crates/network) | The peer protocol, and three transports that carry it: rust-libp2p, a small libp2p-compatible stack for embedded targets, and iroh. | protocol layer only |
+| [`borax-network`](crates/network) | The peer protocol, and two transports that carry it: rust-libp2p and iroh. | protocol layer only |
 
 The split is by what each crate has to know. `core` knows nothing about
 time, storage or peers. `node` knows what to do with blocks and peers but
@@ -27,7 +27,7 @@ what a block means.
 | program | what it is |
 |---|---|
 | [`borax-runtime`](examples/borax-runtime) | A node for desktops and servers: sled, key files, libp2p and iroh. |
-| [`borax-esp`](examples/borax-esp) | The same node as firmware for the ESP32-P4: NVS flash, an eFuse key, the embedded network stack. |
+| [`borax-esp`](examples/borax-esp) | The same node as firmware for the ESP32-P4: NVS flash and an eFuse key. Being ported to iroh; builds at the `v0.1.0` tag. |
 | [`borax-wallet`](examples/borax-wallet) | A command-line wallet. |
 
 The two runtimes are thin on purpose. Each is a few hundred lines that

@@ -1,8 +1,7 @@
 //! The driver for desktop and server nodes, built on rust-libp2p.
 //!
-//! Connections are TCP, secured with Noise and multiplexed with Yamux,
-//! which is also what the embedded [`lite`](crate::lite) stack speaks, so
-//! the two interoperate. The driver stays connected to the addresses it is
+//! Connections are TCP, secured with Noise and multiplexed with Yamux.
+//! The driver stays connected to the addresses it is
 //! configured with, and dials others when told to (see
 //! [`discovery`](crate::discovery)).
 //!

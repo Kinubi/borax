@@ -16,10 +16,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use ::iroh::endpoint::{Connection, RecvStream, SendStream, presets};
+use ::iroh::endpoint::{Builder, Connection, RecvStream, SendStream, presets};
 use futures::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
@@ -35,6 +36,7 @@ use crate::service::{BoxFuture, Protocol, Service, ServiceConfig, Transport, Tra
 use crate::wire::ALPN;
 
 pub use ::iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
+pub use rustls::crypto::CryptoProvider;
 
 const HELLO_TAG: u8 = 0;
 const REQUEST_TAG: u8 = 1;
@@ -63,6 +65,10 @@ pub struct IrohConfig {
     pub dial: Vec<EndpointAddr>,
     /// How long to wait before reconnecting to an endpoint from `dial`.
     pub redial_interval: Duration,
+    /// The TLS implementation to use. `None` selects iroh's usual one,
+    /// which exists only when this crate is built with the `iroh` feature;
+    /// with `iroh-core` alone a provider must be given here.
+    pub crypto_provider: Option<Arc<CryptoProvider>>,
     pub service: ServiceConfig,
 }
 
@@ -74,6 +80,7 @@ impl IrohConfig {
             reach: Reach::Public,
             dial: Vec::new(),
             redial_interval: Duration::from_secs(15),
+            crypto_provider: None,
             service: ServiceConfig::default(),
         }
     }
@@ -109,15 +116,46 @@ fn advertised(endpoint: &Endpoint, reach: Reach) -> Vec<PeerAddress> {
     }
 }
 
+/// An endpoint builder for `reach` with iroh's own crypto backend.
+#[cfg(feature = "iroh")]
+fn builder_for(reach: Reach, _has_provider: bool) -> Result<Builder, NetworkError> {
+    Ok(match reach {
+        Reach::Public => Endpoint::builder(presets::N0),
+        Reach::Direct => Endpoint::builder(presets::Minimal),
+    })
+}
+
+/// An endpoint builder for `reach` that leaves the crypto backend to the
+/// caller. For [`Reach::Public`] it sets up what iroh's own preset would.
+#[cfg(not(feature = "iroh"))]
+fn builder_for(reach: Reach, has_provider: bool) -> Result<Builder, NetworkError> {
+    use ::iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
+
+    if !has_provider {
+        return Err(NetworkError::Config(
+            "built without a crypto backend: set IrohConfig::crypto_provider".into(),
+        ));
+    }
+    let builder = Endpoint::builder(presets::Empty);
+    Ok(match reach {
+        Reach::Public => builder
+            .address_lookup(PkarrPublisher::n0_dns())
+            .address_lookup(PkarrResolver::n0_dns())
+            .address_lookup(DnsAddressLookup::n0_dns())
+            .relay_mode(::iroh::endpoint::default_relay_mode()),
+        Reach::Direct => builder,
+    })
+}
+
 /// Binds an iroh endpoint set up for the Borax protocol.
 ///
 /// This is separate from [`IrohNetwork::new`] so that the endpoint's
 /// address can be read, printed or published before the driver starts.
 pub async fn bind(config: &IrohConfig) -> Result<Endpoint, NetworkError> {
-    let builder = match config.reach {
-        Reach::Public => Endpoint::builder(presets::N0),
-        Reach::Direct => Endpoint::builder(presets::Minimal),
-    };
+    let mut builder = builder_for(config.reach, config.crypto_provider.is_some())?;
+    if let Some(provider) = &config.crypto_provider {
+        builder = builder.crypto_provider(provider.clone());
+    }
     builder
         .secret_key(config.secret_key.clone())
         .alpns(vec![ALPN.to_vec()])

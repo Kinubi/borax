@@ -1,7 +1,7 @@
 # borax-network
 
-The network protocol of the Borax chain, and three transports that
-carry it.
+The network protocol of the Borax chain, and two transports that carry
+it.
 
 ## The protocol
 
@@ -29,10 +29,10 @@ every participant has to agree on:
 | feature | module | what it is |
 |---|---|---|
 | `libp2p` | `libp2p` | rust-libp2p over TCP with Noise and Yamux. For desktop and server nodes. Needs Tokio. |
-| `libp2p-lite` | `lite` | A small implementation of the same stack (multistream-select, Noise XX, Yamux, ping) with no task spawning and no dependency on an async runtime. For microcontrollers. Interoperates with `libp2p`. |
-| `iroh` | `iroh` | QUIC between endpoints addressed by public key, with hole punching and relay fallback. For nodes that cannot accept inbound connections. Needs Tokio. |
+| `iroh` | `iroh` | QUIC between endpoints addressed by public key, with hole punching and relay fallback. For nodes that cannot accept inbound connections, and for embedded devices. Needs Tokio. |
+| `iroh-core` | `iroh` | The same driver without a crypto backend, for targets the usual one does not build on. See below. |
 
-All three are built the same way: a `service::Transport`, which knows how
+Both are built the same way: a `service::Transport`, which knows how
 to connect to other machines and open streams, wrapped in a
 `service::Service`, which runs the hello handshake, tracks peers, sends
 requests and enforces frame limits and timeouts. Adding a transport means
@@ -40,6 +40,25 @@ implementing `Transport`; everything else is shared.
 
 There is no gossip mesh: a block or transaction is announced with a plain
 request to each connected peer.
+
+### iroh on targets its crypto backend does not support
+
+The `iroh` feature uses iroh's usual TLS backend, ring, which contains C
+and assembly and does not build for every target; 32-bit RISC-V
+microcontrollers are one it does not build for. `iroh-core` is the same
+driver with no backend at all. The program supplies one as a rustls
+`CryptoProvider`, for example a pure-Rust implementation:
+
+```rust,ignore
+let mut config = IrohConfig::new(secret_key);
+config.crypto_provider = Some(Arc::new(provider));
+let endpoint = borax_network::iroh::bind(&config).await?;
+```
+
+With `iroh-core` alone, binding without a provider is an error. With
+`iroh`, the field is optional and overrides the built-in backend. Either
+way the driver needs Tokio and `std`; `iroh-core` is for devices that
+have both, such as ESP32 boards running ESP-IDF.
 
 ### Finding peers
 
@@ -53,7 +72,7 @@ connected to, to anyone who sends `Request::Peers`. Whoever receives a
 record can ask its drivers to connect (`NetworkCommand::Dial`).
 
 An address is a pair of a transport name and text in that transport's own
-format: a multiaddr for `libp2p` and `lite`, an endpoint id for `iroh`. A
+format: a multiaddr for `libp2p`, an endpoint id for `iroh`. A
 driver dials the addresses of its own transport and ignores the others, so
 one record can describe a node that is reachable in several ways, and a
 transport added later needs no change to the protocol.
@@ -66,9 +85,8 @@ the node's business (see `borax-node`).
 
 Listening on `0.0.0.0` advertises every local interface address, which is
 what you want on a LAN. A node behind a forwarded port should set
-`Libp2pConfig::advertise` to its public address. The `lite` driver never
-sees its listener, so it advertises only what `LiteConfig::advertise`
-says.
+`Libp2pConfig::advertise` to its public address. An iroh endpoint
+advertises its endpoint id, which is enough for others to find it.
 
 ### Starting a driver
 
@@ -90,12 +108,11 @@ tokio::spawn(network.run(driver_commands, driver_events));
 // `commands` and `events` are what borax-node's runner takes.
 ```
 
-The other two drivers follow the same pattern with their own config types.
+The iroh driver follows the same pattern with its own config type.
 
 The transport key (`Keypair` here, `SecretKey` for iroh) is separate from
 the chain identity. Keep it between restarts so the node's address stays
-the same. The lite stack is the exception: it uses the chain key as its
-libp2p key, so a device with a single hardware-held key needs nothing else.
+the same.
 
 ### Several transports at once
 
@@ -109,8 +126,9 @@ tokio::spawn(multi.run(driver_commands, driver_events));
 ```
 
 A node set up like this is a peer on both networks. When it receives a
-block from an embedded device over TCP it validates it and announces it to
-all of its peers, including those on iroh. That is the whole of the bridge
+block from an embedded device over iroh it validates it and announces it
+to all of its peers, including those on libp2p. That is the whole of the
+bridge
 between the two: there is no translation step, because every transport
 carries identical frames.
 
@@ -127,23 +145,6 @@ let mut client = Client::new(commands, events);
 let node = client.node().await?;
 let account = client.account(node.peer, my_key).await?;
 ```
-
-### The lite stack on a device
-
-`lite::LiteNetwork` does not open sockets. It asks a `lite::Platform` for
-them:
-
-```rust,ignore
-impl Platform for MyBoard {
-    type Socket = MyTcpSocket; // futures::io::AsyncRead + AsyncWrite
-
-    fn connect(&self, address: SocketAddr) -> BoxFuture<io::Result<Self::Socket>> { ... }
-    fn sleep(&self, duration: Duration) -> BoxFuture<()> { ... }
-}
-```
-
-It needs `std` for collections and `std::io` types, which ESP-IDF and
-similar targets provide. It does not need threads.
 
 ## Protocol identifiers
 
@@ -164,8 +165,8 @@ request.
 - Frame sizes are bounded by what each side announces in its hello
   (64 KiB by default). A block that does not fit in a frame cannot be sent;
   keep `max_block_transactions` in the chain parameters low enough.
-- The lite stack implements only what it needs to talk to this crate's
-  libp2p driver. It is not a general libp2p implementation.
+- Both drivers need `std` and Tokio. There is no transport for targets
+  without them.
 
 ## License
 

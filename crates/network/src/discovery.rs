@@ -24,8 +24,8 @@ use borax_core::crypto::{
 };
 use borax_core::errors::CryptoError;
 
-/// [`PeerAddress::transport`] of addresses for the `libp2p` and
-/// `libp2p-lite` drivers. The address is a multiaddr in text form, for
+/// [`PeerAddress::transport`] of addresses for the `libp2p` driver. The
+/// address is a multiaddr in text form, for
 /// example `/ip4/203.0.113.7/tcp/4001/p2p/12D3Koo...`.
 pub const TRANSPORT_LIBP2P: &str = "libp2p";
 /// [`PeerAddress::transport`] of addresses for the `iroh` driver. The

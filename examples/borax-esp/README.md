@@ -2,6 +2,11 @@
 
 A Borax node for the ESP32-P4.
 
+> **Status.** The firmware is being moved from the TCP stack it used in
+> version 0.1 to iroh, and does not build against the crates at this
+> revision. The last revision at which it builds and runs is the `v0.1.0`
+> tag. The rest of this page describes that version.
+
 This is the same node as `borax-runtime`, built from the same crates. Block
 validation, fork choice, sync, the transaction pool and block production
 are the shared code in `borax-core` and `borax-node`, unchanged.
