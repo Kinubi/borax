@@ -110,7 +110,7 @@ fn load_or_create_software_key(partition: EspDefaultNvsPartition) -> Result<Sign
     if let Some(bytes) = nvs
         .get_blob(SOFTWARE_KEY, &mut stored)
         .map_err(Error::Esp)?
-        && let Ok(bytes) = <[u8; 32]>::try_from(&*bytes)
+        && let Ok(bytes) = <[u8; 32]>::try_from(bytes)
         && let Ok(key) = signing_key_from_bytes(&bytes)
     {
         return Ok(key);
@@ -167,12 +167,14 @@ impl PsaKey {
                 return Err("psa_crypto_init failed");
             }
 
-            let mut attributes = sys::psa_key_attributes_t::default();
-            attributes.type_ =
-                PSA_KEY_TYPE_ECC_KEY_PAIR_BASE | (PSA_ECC_FAMILY_SECP_R1 as sys::psa_key_type_t);
-            attributes.bits = P256_KEY_BITS;
-            attributes.lifetime = (PSA_KEY_LOCATION_ESP_ECDSA << 8)
-                | (PSA_KEY_PERSISTENCE_VOLATILE as sys::psa_key_lifetime_t);
+            let mut attributes = sys::psa_key_attributes_t {
+                type_: PSA_KEY_TYPE_ECC_KEY_PAIR_BASE
+                    | (PSA_ECC_FAMILY_SECP_R1 as sys::psa_key_type_t),
+                bits: P256_KEY_BITS,
+                lifetime: (PSA_KEY_LOCATION_ESP_ECDSA << 8)
+                    | (PSA_KEY_PERSISTENCE_VOLATILE as sys::psa_key_lifetime_t),
+                ..Default::default()
+            };
             attributes.policy.usage = PSA_KEY_USAGE_SIGN_HASH;
             attributes.policy.alg = ecdsa_algorithm();
             attributes.policy.alg2 = 0;
@@ -261,7 +263,7 @@ pub fn load_or_create_iroh_key(partition: EspDefaultNvsPartition) -> Result<Secr
     if let Some(bytes) = nvs
         .get_blob(SOFTWARE_KEY, &mut stored)
         .map_err(Error::Esp)?
-        && let Ok(bytes) = <[u8; 32]>::try_from(&*bytes)
+        && let Ok(bytes) = <[u8; 32]>::try_from(bytes)
     {
         return Ok(SecretKey::from_bytes(&bytes));
     }

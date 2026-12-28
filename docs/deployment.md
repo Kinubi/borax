@@ -8,6 +8,8 @@ machine and have read the [README](../README.md).
 Read [What this is not ready for](#what-this-is-not-ready-for) before you
 put anything of value on a chain.
 
+For recovery checks and measurement limits, see the [release validation guide](validation.md).
+
 ## The parts
 
 | part | what it is | how many |

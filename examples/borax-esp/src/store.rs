@@ -6,12 +6,25 @@
 //! so each one is stored under a short digest of itself, and the full key
 //! is kept in front of the value to detect the rare collision.
 
+use core::sync::atomic::{AtomicUsize, Ordering};
+
 use borax_core::crypto::sha256;
 use borax_core::hex;
 use borax_node::store::{Column, KeyValueStore, StoreError};
 use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 
 const NAMESPACE: &str = "borax_chain";
+static WRITTEN_BYTES: AtomicUsize = AtomicUsize::new(0);
+static SKIPPED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Logical chain blob bytes since the previous sample, not physical flash wear.
+pub(crate) fn take_write_sample() -> (usize, usize) {
+    (
+        WRITTEN_BYTES.swap(0, Ordering::Relaxed),
+        SKIPPED_BYTES.swap(0, Ordering::Relaxed),
+    )
+}
+
 /// Hex characters of digest in each NVS key; with the column letter that
 /// makes the 15 characters NVS allows.
 const DIGEST_HEX_LEN: usize = 14;
@@ -88,6 +101,7 @@ impl KeyValueStore for NvsStore {
                 return Err(StoreError::Backend);
             }
             if stored_value == value {
+                SKIPPED_BYTES.fetch_add(existing.len(), Ordering::Relaxed);
                 return Ok(());
             }
         }
@@ -97,7 +111,9 @@ impl KeyValueStore for NvsStore {
         record.push(key_len);
         record.extend_from_slice(key);
         record.extend_from_slice(value);
-        self.nvs.set_blob(&name, &record).map_err(failed)
+        self.nvs.set_blob(&name, &record).map_err(failed)?;
+        WRITTEN_BYTES.fetch_add(record.len(), Ordering::Relaxed);
+        Ok(())
     }
 
     fn delete(&mut self, column: Column, key: &[u8]) -> Result<(), StoreError> {

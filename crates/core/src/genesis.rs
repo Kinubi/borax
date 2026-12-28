@@ -59,6 +59,7 @@ impl ChainParams {
             .saturating_add(slot.saturating_mul(self.slot_duration_ms))
     }
 
+    /// Zero-based epoch containing `slot`. Requires a validated, non-zero epoch length.
     pub fn epoch_of(&self, slot: u64) -> u64 {
         slot / self.epoch_length
     }

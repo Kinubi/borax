@@ -84,10 +84,7 @@ impl std::error::Error for Error {}
 pub fn run() -> Result<(), Error> {
     // Tokio wakes its event loop through an eventfd. ESP-IDF has those,
     // but only once the driver for them is registered.
-    let eventfd = sys::esp_vfs_eventfd_config_t {
-        max_fds: 5,
-        ..Default::default()
-    };
+    let eventfd = sys::esp_vfs_eventfd_config_t { max_fds: 5 };
     // SAFETY: called once, before anything uses an eventfd, with a valid
     // configuration that the call copies.
     sys::esp!(unsafe { sys::esp_vfs_eventfd_register(&eventfd) }).map_err(Error::Esp)?;
@@ -228,6 +225,8 @@ async fn node(config: Config, nvs: EspDefaultNvsPartition, address: IpAddr) -> R
     tokio::spawn(async {
         loop {
             log::info!("{}", Diagnostics::capture());
+            let (written, skipped) = store::take_write_sample();
+            log::info!("chain blob bytes since last sample: written={written} skipped={skipped}");
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });

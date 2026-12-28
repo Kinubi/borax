@@ -1,3 +1,6 @@
+//! Point-in-time engine observations, independent of the host transport.
+
+/// An owned snapshot. Heights describe the local chain unless noted otherwise.
 #[derive(Default, Copy, Clone, Debug)]
 pub struct NodeStats {
     pub head_height: u64,
@@ -5,10 +8,14 @@ pub struct NodeStats {
     pub connected_peers: usize,
     pub known_peers: usize,
     pub pending_transactions: usize,
+    /// Highest reported node peer height, excluding wallets. Not a trusted tip.
     pub sync_target: Option<u64>,
+    /// Milliseconds since the first engine step, clamped on clock regression.
     pub uptime_ms: u64,
     pub node_counters: NodeCounters,
 }
+/// Saturating activity totals since startup, not counts of canonical blocks.
+/// Successful local production also counts as an import.
 #[derive(Default, Copy, Clone, Debug)]
 pub struct NodeCounters {
     pub blocks_produced: u64,
