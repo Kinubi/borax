@@ -36,6 +36,7 @@ const META_ANCHOR: &[u8] = b"anchor";
 const META_BOOTSTRAP: &[u8] = b"bootstrap";
 const META_FLOOR: &[u8] = b"floor";
 const META_LAST_PROPOSED: &[u8] = b"last_proposed";
+const META_PEERS: &[u8] = b"peers_v1";
 
 fn checkpoint_hash(genesis: &Hash, block: &[u8], snapshot: &[u8]) -> Hash {
     borax_core::crypto::tagged_hash("borax/checkpoint/v1", &[genesis, block, snapshot])
@@ -675,6 +676,15 @@ impl Chain {
             height += 1;
         }
         Ok(blocks)
+    }
+
+    pub(crate) fn peer_cache(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        self.store.get(Column::Meta, META_PEERS)
+    }
+
+    pub(crate) fn save_peer_cache(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.store.put(Column::Meta, META_PEERS, bytes)?;
+        self.store.flush()
     }
 
     /// The highest slot this node has ever proposed a block for.

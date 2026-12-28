@@ -774,6 +774,30 @@ fn blocks_relay_across_a_middle_node() {
 }
 
 #[test]
+fn production_splits_transactions_across_sendable_frames() {
+    let mut sim = Sim::new(Genesis::development());
+    let validator = sim.add(
+        dev_validator(),
+        NodeConfig {
+            max_frame_len: 480,
+            ..producing()
+        },
+    );
+    for nonce in 0..2 {
+        let tx = transfer(&sim.genesis, &dev_validator(), &identity(9), 250, nonce, 3);
+        sim.input(validator, NodeInput::SubmitTransaction(tx));
+    }
+    for slot in 1..=2 {
+        sim.slot(slot);
+        let engine = &sim.nodes[validator].engine;
+        let block = engine.chain().block(&sim.head(validator)).unwrap().unwrap();
+        assert_eq!(block.transactions.len(), 1);
+        assert!(borax_network::framing::encode(&Request::AnnounceBlock(block), 480).is_ok());
+        assert_eq!(engine.mempool().len(), 2 - slot as usize);
+    }
+}
+
+#[test]
 fn clients_can_query_and_submit() {
     let mut sim = Sim::new(Genesis::development());
     let node = sim.add(dev_validator(), producing());
@@ -1217,6 +1241,135 @@ fn wake_time_follows_slots_and_request_deadlines() {
     // With a peer connected, the next thing due is the discovery round,
     // one interval after the first step.
     assert_eq!(follower.next_wake_ms(27_000), Some(42_000));
+}
+
+#[test]
+fn failed_block_download_uses_another_peer_and_retries_after_cooldown() {
+    for timeout in [true, false] {
+        let mut sim = Sim::new(Genesis::development());
+        let a = sim.add(identity(1), NodeConfig::default());
+        let b = sim.add(identity(2), NodeConfig::default());
+        let follower = sim.add(
+            identity(3),
+            NodeConfig {
+                request_timeout_ms: 100,
+                discovery_interval_ms: None,
+                ..NodeConfig::default()
+            },
+        );
+        let first = sim.info(a, PeerRole::Node);
+        let second = sim.info(b, PeerRole::Node);
+        let mut status = sim.nodes[a].engine.status();
+        let engine = &mut sim.nodes[follower].engine;
+        let request = |actions: Vec<NodeAction>| {
+            actions.into_iter().find_map(|a| match a {
+                NodeAction::Network(NetworkCommand::Request { peer, id, request }) => {
+                    Some((peer, id, request))
+                }
+                _ => None,
+            })
+        };
+        let mut advertise = |info: PeerInfo, height| {
+            let (peer, id, _) =
+                request(engine.step(0, NodeInput::Network(NetworkEvent::PeerConnected { info })))
+                    .unwrap();
+            status.head_height = height;
+            request(engine.step(
+                0,
+                NodeInput::Network(NetworkEvent::Response {
+                    peer,
+                    id,
+                    response: Response::Status(status.clone()),
+                }),
+            ))
+        };
+        let (peer, id, _) = advertise(first, 100).unwrap();
+        let backup = second.peer;
+        assert!(advertise(second, 10).is_none());
+        let now = if timeout { 100 } else { 1 };
+        let event = if timeout {
+            NodeInput::Tick
+        } else {
+            NodeInput::Network(NetworkEvent::RequestFailed { peer, id })
+        };
+        let (next, id, page) = request(engine.step(now, event)).unwrap();
+        assert_eq!(next, backup);
+        assert!(matches!(page, Request::Blocks { from_height: 1, .. }));
+        assert_eq!(engine.peer_score(&peer), Some(-2));
+        assert!(
+            request(engine.step(
+                now + 1,
+                NodeInput::Network(NetworkEvent::RequestFailed { peer: backup, id })
+            ))
+            .is_none()
+        );
+        assert_eq!(engine.next_wake_ms(now + 1), Some(now + 100));
+        assert_eq!(
+            request(engine.step(now + 100, NodeInput::Tick)).unwrap().0,
+            peer
+        );
+    }
+}
+
+#[test]
+fn request_windows_reset_and_temporary_bans_expire() {
+    let mut sim = Sim::new(Genesis::development());
+    let a = sim.add(identity(1), NodeConfig::default());
+    let b = sim.add(identity(2), NodeConfig::default());
+    let follower = sim.add(
+        identity(3),
+        NodeConfig {
+            max_connections: 1,
+            requests_per_second: 1,
+            ban_duration_ms: 5000,
+            ..NodeConfig::default()
+        },
+    );
+    let first = sim.info(a, PeerRole::Client);
+    let second = sim.info(b, PeerRole::Client);
+    let peer = first.peer;
+    let engine = &mut sim.nodes[follower].engine;
+    let connect = |info| NodeInput::Network(NetworkEvent::PeerConnected { info });
+    let ask = || {
+        NodeInput::Network(NetworkEvent::Request {
+            peer,
+            id: 1,
+            request: Request::Status,
+        })
+    };
+    engine.step(0, connect(first.clone()));
+    assert!(matches!(
+        engine.step(0, connect(second)).as_slice(),
+        [NodeAction::Network(NetworkCommand::Disconnect { .. })]
+    ));
+    engine.step(0, ask());
+    engine.step(1000, ask());
+    engine.step(
+        1000,
+        NodeInput::Network(NetworkEvent::PeerDisconnected { peer }),
+    );
+    engine.step(1000, connect(first.clone()));
+    assert_eq!(engine.peer_count(), 1);
+    engine.step(1001, ask());
+    assert_eq!(engine.peer_count(), 0);
+    engine.step(6000, connect(first.clone()));
+    assert_eq!(engine.peer_count(), 0);
+    engine.step(6001, connect(first));
+    assert_eq!(engine.peer_count(), 1);
+}
+
+#[test]
+fn restored_peer_is_dialled_without_a_bootstrap_connection() {
+    let mut sim = Sim::new(Genesis::development());
+    let source = sim.add(identity(1), NodeConfig::default());
+    let follower = sim.add(identity(2), NodeConfig::default());
+    sim.listen(source);
+    sim.connect(source, follower);
+    sim.disconnect(source, follower);
+    let store = sim.nodes.remove(follower).engine.into_store();
+    let restarted = sim.add_with_store(identity(2), NodeConfig::default(), store);
+    sim.input(restarted, NodeInput::Tick);
+    assert!(sim.linked(source, restarted));
 }
 
 #[test]

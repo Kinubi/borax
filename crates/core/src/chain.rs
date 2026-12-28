@@ -115,6 +115,29 @@ pub fn build_block(
     candidates: impl IntoIterator<Item = Transaction>,
     identity: &dyn Identity,
 ) -> Result<BuiltBlock, BlockError> {
+    build_block_with_budget(
+        params,
+        parent,
+        parent_state,
+        slot,
+        candidates,
+        identity,
+        (usize::MAX, |_, _| 0),
+    )
+}
+
+/// Like [`build_block`], with a local selection budget. The cost function
+/// receives the transaction and its proposed zero-based position. Only
+/// successfully applied transactions consume budget.
+pub fn build_block_with_budget(
+    params: &ChainParams,
+    parent: &BlockHeader,
+    parent_state: &State,
+    slot: u64,
+    candidates: impl IntoIterator<Item = Transaction>,
+    identity: &dyn Identity,
+    (mut remaining, cost): (usize, impl Fn(&Transaction, usize) -> usize),
+) -> Result<BuiltBlock, BlockError> {
     if slot <= parent.slot {
         return Err(BlockError::InvalidSlot);
     }
@@ -137,10 +160,14 @@ pub fn build_block(
         if transactions.len() >= params.max_block_transactions as usize {
             break;
         }
+        let Some(left) = remaining.checked_sub(cost(&transaction, transactions.len())) else {
+            continue;
+        };
         if state
             .apply_transaction(params, &transaction, slot, &proposer_key)
             .is_ok()
         {
+            remaining = left;
             transactions.push(transaction);
         }
     }

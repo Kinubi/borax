@@ -86,8 +86,8 @@ borax-runtime run --genesis genesis.json --peer <address> \
     --advertise /ip4/203.0.113.7/tcp/4001
 ```
 
-`--no-discovery` restricts the node to the peers named on the command
-line.
+Signed peer records survive restarts in the node database. `--no-discovery`
+ignores the cache and restricts outbound connections to configured peers.
 
 ## Two networks at once
 
