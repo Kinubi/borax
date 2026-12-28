@@ -17,16 +17,18 @@ has landed on `master` and the relevant checks pass.
 - [x] **Checkpoint bootstrap** (#7). A fresh node can start from a pruned
   source using an independently trusted pin, reject corrupt data, recover
   an interrupted installation and catch up. Genesis replay remains the default.
-- [ ] **Network resilience** (#9). Restore verified addresses after restart,
+- [x] **Network resilience** (#9). Restore verified addresses after restart,
   fail over stalled block downloads, enforce connection and request limits,
   expire bans and produce blocks within the local frame budget.
-- [ ] **Runtime resilience.** Expose head, finalized height, sync progress,
+- [x] **Runtime resilience** (#10). Expose head, finalised height, sync progress,
   peer count, pending transactions and failures through shared node statistics.
-  Add desktop health and metrics endpoints and embedded diagnostics. Exercise
-  Wi-Fi loss, clock recovery and restart. Measure flash writes and memory
-  before and after changes. Keep direct-only networking unless relay
+  Add desktop health and metrics endpoints and embedded diagnostics.
+  Retry Wi-Fi and clock synchronisation. Keep direct-only networking unless relay
   certificates can be verified on the device.
-- [ ] **Release validation.** Automate workspace tests, formatting, Clippy,
+- [ ] **Board measurements.** Confirm clock recovery and changed-address restart.
+  Measure flash writes and memory before and after changes. See the
+  [hardware evidence and outstanding checks](docs/validation.md).
+- [x] **Release validation** (#11). Automate workspace tests, formatting, Clippy,
   `no_std` target builds and transport feature checks. Exercise partitions
   within the finality window and reconnects over real sockets. Record the
   ESP toolchain, firmware build and hardware results separately.
