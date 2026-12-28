@@ -27,6 +27,7 @@ use borax_network::libp2p::{Libp2pConfig, Libp2pNetwork, Multiaddr};
 use borax_network::multi::MultiNetwork;
 use borax_node::config::NodeConfig;
 use borax_node::engine::{NodeEngine, Notification};
+use borax_node::nodestats::NodeStats;
 use borax_node::runner::{self, LocalCommand, NodeChannels};
 use tokio::task::JoinHandle;
 
@@ -106,11 +107,21 @@ pub struct RunningNode {
     task: JoinHandle<Result<()>>,
 }
 
+pub(crate) async fn request_stats(commands: &Sender<LocalCommand>) -> Result<NodeStats> {
+    let (reply_tx, reply_rx) = async_channel::bounded(1);
+    commands.send(LocalCommand::GetStats(reply_tx)).await?;
+    Ok(reply_rx.recv().await?)
+}
+
 impl RunningNode {
     /// Asks the node to stop and waits until it has.
     pub async fn shutdown(self) -> Result<()> {
         let _ = self.commands.send(LocalCommand::Shutdown).await;
         self.wait().await
+    }
+
+    pub async fn stats(&self) -> Result<NodeStats> {
+        request_stats(&self.commands).await
     }
 
     /// Waits until the node stops by itself, which it only does on error.

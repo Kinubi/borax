@@ -13,7 +13,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::ops::Bound;
 
-use borax_core::chain::build_block;
+use borax_core::chain::build_block_with_budget;
 use borax_core::crypto::{
     Hash, Identity, PeerId, PublicKeyBytes, VerifyingKey, verifying_key_to_bytes,
 };
@@ -33,6 +33,7 @@ use crate::chain::{Chain, ChainConfig, ChainError, ImportError};
 use crate::config::NodeConfig;
 use crate::discovery::AddressBook;
 use crate::mempool::Mempool;
+use crate::nodestats::{NodeCounters, NodeStats};
 use crate::store::KeyValueStore;
 
 mod checkpoint;
@@ -109,13 +110,21 @@ pub enum Notification {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropReason {
+    RateLimited,
     InvalidBlock(BlockError),
     /// The peer's chain forks from ours below our finalized block.
     IncompatibleChain,
     WrongGenesis,
 }
 
+struct RequestWindow {
+    window_start: u64,
+    requests_received: u32,
+}
+
 struct Peer {
+    score: i8,
+    retry_at: u64,
     checkpoint_retry: Option<u64>,
     info: PeerInfo,
     /// The highest block the peer is believed to have.
@@ -129,7 +138,7 @@ struct Peer {
 enum RequestKind {
     Checkpoint,
     Status,
-    Blocks,
+    Blocks { from: u64, to: u64 },
     Peers,
 }
 
@@ -158,6 +167,8 @@ pub struct NodeEngine {
     mempool: Mempool,
     identity: Box<dyn Identity + Send>,
     peers: BTreeMap<PeerId, Peer>,
+    banned_until: BTreeMap<PeerId, u64>,
+    windows: BTreeMap<PeerId, RequestWindow>,
     requests: BTreeMap<u64, PendingRequest>,
     next_request_id: u64,
     /// First signed header seen per validator and slot, for spotting a
@@ -174,6 +185,8 @@ pub struct NodeEngine {
     /// The peer asked last, so that each gets a turn.
     last_asked: Option<PeerId>,
     actions: Vec<NodeAction>,
+    counters: NodeCounters,
+    started_at_ms: Option<u64>,
 }
 
 impl NodeEngine {
@@ -199,6 +212,10 @@ impl NodeEngine {
             },
         )?;
         let last_proposed_slot = chain.last_proposed_slot()?;
+        let mut book = AddressBook::new(identity.peer_id(), config.max_known_peers);
+        if config.discovery_interval_ms.is_some() {
+            book.restore(&chain)?;
+        }
         let download = match config.trusted_checkpoint {
             Some(pin) if chain.needs_checkpoint(pin)? => {
                 if config.max_checkpoint_bytes == 0 {
@@ -212,7 +229,9 @@ impl NodeEngine {
         Ok(Self {
             download,
             mempool: Mempool::new(config.mempool_capacity),
-            book: AddressBook::new(identity.peer_id(), config.max_known_peers),
+            book,
+            banned_until: BTreeMap::new(),
+            windows: BTreeMap::new(),
             next_discovery_ms: 0,
             last_asked: None,
             config,
@@ -226,6 +245,8 @@ impl NodeEngine {
             last_proposed_slot,
             last_attempt: None,
             actions: Vec::new(),
+            counters: NodeCounters::new(),
+            started_at_ms: None,
         })
     }
 
@@ -253,6 +274,11 @@ impl NodeEngine {
     /// Number of peers that completed the handshake.
     pub fn peer_count(&self) -> usize {
         self.peers.len()
+    }
+
+    /// Recent block sync reliability, scoped to this connection.
+    pub fn peer_score(&self, peer: &PeerId) -> Option<i8> {
+        self.peers.get(peer).map(|p| p.score)
     }
 
     /// What network transports should announce about this node in the
@@ -300,6 +326,15 @@ impl NodeEngine {
     /// next be delivered, if nothing else happens first.
     pub fn next_wake_ms(&self, now_ms: u64) -> Option<u64> {
         let mut wake = self.requests.values().map(|r| r.deadline_ms).min();
+        if self.download.is_none() && !self.downloading_blocks() {
+            for peer in self.peers.values() {
+                if peer.retry_at != 0
+                    && (peer.head_height > self.chain.head().height || peer.fork_cursor.is_some())
+                {
+                    wake = Some(wake.map_or(peer.retry_at, |w| w.min(peer.retry_at)));
+                }
+            }
+        }
         // With nobody to ask and nobody to dial there is nothing to wake for.
         let discovering = !self.peers.is_empty() || self.book.len() > 0;
         if self.config.discovery_interval_ms.is_some() && discovering {
@@ -329,6 +364,14 @@ impl NodeEngine {
 
     /// Advances the node. `now_ms` is unix time in milliseconds.
     pub fn step(&mut self, now_ms: u64, input: NodeInput) -> Vec<NodeAction> {
+        self.started_at_ms.get_or_insert(now_ms);
+        self.banned_until.retain(|peer, until| {
+            if *until <= now_ms {
+                self.book.unblock(peer);
+                return false;
+            }
+            true
+        });
         match input {
             NodeInput::Tick => {}
             NodeInput::Network(event) => self.on_network(now_ms, event),
@@ -344,10 +387,34 @@ impl NodeEngine {
             self.continue_sync(now_ms);
         }
         self.discover(now_ms);
+        if self.config.discovery_interval_ms.is_some()
+            && self.book.persist(&mut self.chain).is_err()
+        {
+            self.notify(Notification::StorageError);
+        }
         if self.download.is_none() {
             self.maybe_produce(now_ms);
         }
         core::mem::take(&mut self.actions)
+    }
+
+    pub fn stats(&self, now_ms: u64) -> NodeStats {
+        let sync_target = self
+            .peers
+            .values()
+            .filter(|peer| peer.info.role == PeerRole::Node)
+            .map(|peer| peer.head_height)
+            .max();
+        NodeStats {
+            head_height: self.chain.head().height,
+            finalized_height: self.chain.finalized().height,
+            connected_peers: self.peer_count(),
+            known_peers: self.known_peer_count(),
+            pending_transactions: self.mempool.len(),
+            sync_target,
+            uptime_ms: now_ms.saturating_sub(self.started_at_ms.unwrap_or(now_ms)),
+            node_counters: self.counters,
+        }
     }
 
     fn on_network(&mut self, now_ms: u64, event: NetworkEvent) {
@@ -355,10 +422,21 @@ impl NodeEngine {
             NetworkEvent::PeerConnected { info } => {
                 let peer = info.peer;
                 let role = info.role;
+                if self.banned_until.contains_key(&peer)
+                    || (!self.peers.contains_key(&peer)
+                        && self.peers.len() >= self.config.max_connections)
+                {
+                    self.actions
+                        .push(NodeAction::Network(NetworkCommand::Disconnect { peer }));
+                    return;
+                }
                 self.peers.insert(
                     peer,
                     Peer {
-                        checkpoint_retry: None,
+                        score: 0,
+                        retry_at: 0,
+                        checkpoint_retry: (role == PeerRole::Node)
+                            .then(|| now_ms.saturating_add(self.config.request_timeout_ms.max(1))),
                         info,
                         head_height: 0,
                         fork_cursor: None,
@@ -382,6 +460,25 @@ impl NodeEngine {
             }
             NetworkEvent::Request { peer, id, request } => {
                 if self.peers.contains_key(&peer) {
+                    self.windows
+                        .retain(|_, window| now_ms.saturating_sub(window.window_start) < 1000);
+                    // Do not evict a live window to admit a new identity.
+                    if self.windows.len() >= self.config.max_connections.saturating_mul(2)
+                        && !self.windows.contains_key(&peer)
+                    {
+                        self.actions
+                            .push(NodeAction::Network(NetworkCommand::Disconnect { peer }));
+                        return;
+                    }
+                    let entry = self.windows.entry(peer).or_insert(RequestWindow {
+                        window_start: now_ms,
+                        requests_received: 0,
+                    });
+                    if entry.requests_received >= self.config.requests_per_second {
+                        self.drop_peer(now_ms, peer, DropReason::RateLimited);
+                        return;
+                    }
+                    entry.requests_received += 1;
                     self.on_request(now_ms, peer, id, request);
                 }
             }
@@ -399,8 +496,10 @@ impl NodeEngine {
                     .requests
                     .get(&id)
                     .is_some_and(|pending| pending.peer == peer)
+                    && let Some(request) = self.requests.remove(&id)
+                    && matches!(request.kind, RequestKind::Blocks { .. })
                 {
-                    self.requests.remove(&id);
+                    self.sync_failed(now_ms, peer);
                 }
             }
         }
@@ -469,7 +568,7 @@ impl NodeEngine {
         match (kind, response) {
             (RequestKind::Status, Response::Status(status)) => {
                 if status.genesis_hash != self.chain.genesis_hash() {
-                    self.drop_peer(peer, DropReason::WrongGenesis);
+                    self.drop_peer(now_ms, peer, DropReason::WrongGenesis);
                     return;
                 }
                 if let Some(entry) = self.peers.get_mut(&peer) {
@@ -478,16 +577,24 @@ impl NodeEngine {
                 }
             }
             (RequestKind::Checkpoint, Response::Checkpoint { total, bytes }) => {
-                self.on_checkpoint(peer, total, bytes);
+                self.on_checkpoint(now_ms, peer, total, bytes);
             }
             (RequestKind::Checkpoint, _) => {
                 log::warn!(
                     "peer cannot serve the pinned checkpoint; check the pin and snapshot limits"
                 );
             }
-            (RequestKind::Blocks, Response::Blocks(response)) => {
+            (RequestKind::Blocks { from, to }, Response::Blocks(response)) => {
+                if response.blocks.iter().enumerate().any(|(i, block)| {
+                    block.header.height > to
+                        || from.checked_add(i as u64) != Some(block.header.height)
+                }) {
+                    self.sync_failed(now_ms, peer);
+                    return;
+                }
                 self.on_blocks(now_ms, peer, response);
             }
+            (RequestKind::Blocks { .. }, _) => self.sync_failed(now_ms, peer),
             (RequestKind::Peers, Response::Peers(records)) => {
                 let peers = &self.peers;
                 let mut learned = false;
@@ -509,6 +616,7 @@ impl NodeEngine {
             return;
         };
         entry.head_height = response.head_height;
+        entry.retry_at = 0;
         let walking_fork = entry.fork_cursor.is_some();
 
         if response.blocks.is_empty() {
@@ -533,14 +641,14 @@ impl NodeEngine {
                     if walking_fork {
                         // Even from our finalized block the peer's chain
                         // does not connect.
-                        self.drop_peer(peer, DropReason::IncompatibleChain);
+                        self.drop_peer(now_ms, peer, DropReason::IncompatibleChain);
                     } else if let Some(entry) = self.peers.get_mut(&peer) {
                         entry.fork_cursor = Some(self.chain.finalized().height + 1);
                     }
                     return;
                 }
                 BlockOutcome::Invalid(error) => {
-                    self.drop_peer(peer, DropReason::InvalidBlock(error));
+                    self.drop_peer(now_ms, peer, DropReason::InvalidBlock(error));
                     return;
                 }
                 BlockOutcome::Early | BlockOutcome::Failed => {
@@ -553,6 +661,9 @@ impl NodeEngine {
             }
         }
 
+        if let Some(entry) = self.peers.get_mut(&peer) {
+            entry.score = entry.score.saturating_add(1).min(8);
+        }
         if let Some(entry) = self.peers.get_mut(&peer)
             && entry
                 .fork_cursor
@@ -571,6 +682,11 @@ impl NodeEngine {
             return;
         }
         match self.receive_block(now_ms, Some(peer), block) {
+            BlockOutcome::Imported | BlockOutcome::Known => {
+                if let Some(entry) = self.peers.get_mut(&peer) {
+                    entry.head_height = entry.head_height.max(height);
+                }
+            }
             BlockOutcome::UnknownParent => {
                 let head_height = self.chain.head().height;
                 let finalized_height = self.chain.finalized().height;
@@ -587,7 +703,7 @@ impl NodeEngine {
                 }
             }
             BlockOutcome::Invalid(error) => {
-                self.drop_peer(peer, DropReason::InvalidBlock(error));
+                self.drop_peer(now_ms, peer, DropReason::InvalidBlock(error));
             }
             _ => {}
         }
@@ -617,14 +733,17 @@ impl NodeEngine {
         match self.chain.import(block.clone()) {
             Ok(imported) => {
                 if imported.became_head {
-                    for reverted in &imported.reverted {
-                        for transaction in &reverted.transactions {
-                            let _ = self.mempool.add(
-                                self.chain.params(),
-                                self.chain.head_state(),
-                                transaction.clone(),
-                            );
+                    if !imported.reverted.is_empty() {
+                        for reverted in &imported.reverted {
+                            for transaction in &reverted.transactions {
+                                let _ = self.mempool.add(
+                                    self.chain.params(),
+                                    self.chain.head_state(),
+                                    transaction.clone(),
+                                );
+                            }
                         }
+                        self.counters.record_reorg();
                     }
                     self.mempool.prune(self.chain.head_state());
                     self.prune_seen_headers();
@@ -639,7 +758,10 @@ impl NodeEngine {
                     };
                     self.notify(notification);
                 }
+                self.counters
+                    .record_block_imported(block.transactions.len());
                 self.announce(source, Request::AnnounceBlock(block));
+
                 BlockOutcome::Imported
             }
             Err(ImportError::Duplicate) => BlockOutcome::Known,
@@ -647,6 +769,7 @@ impl NodeEngine {
             Err(ImportError::Invalid(error)) => BlockOutcome::Invalid(error),
             Err(ImportError::Store(_)) => {
                 self.notify(Notification::StorageError);
+
                 BlockOutcome::Failed
             }
         }
@@ -658,16 +781,25 @@ impl NodeEngine {
         transaction: Transaction,
     ) -> Result<Hash, RejectReason> {
         if self.download.is_some() {
+            self.counters.record_transaction_rejected();
             return Err(RejectReason::Invalid);
         }
-        let id = self.mempool.add(
+        match self.mempool.add(
             self.chain.params(),
             self.chain.head_state(),
             transaction.clone(),
-        )?;
-        self.notify(Notification::TransactionPooled { id });
-        self.announce(source, Request::AnnounceTransaction(transaction));
-        Ok(id)
+        ) {
+            Ok(id) => {
+                self.notify(Notification::TransactionPooled { id });
+                self.announce(source, Request::AnnounceTransaction(transaction));
+                self.counters.record_transaction_accepted();
+                Ok(id)
+            }
+            Err(err) => {
+                self.counters.record_transaction_rejected();
+                Err(err)
+            }
+        }
     }
 
     /// Remembers one signed header per active validator and slot. A second,
@@ -730,14 +862,22 @@ impl NodeEngine {
         self.seen_headers.retain(|(_, slot), _| *slot >= horizon);
     }
 
-    /// Keeps at most one block download running, from whichever peer is
-    /// furthest ahead.
-    fn continue_sync(&mut self, now_ms: u64) {
-        if self
-            .requests
+    fn sync_failed(&mut self, now_ms: u64, peer: PeerId) {
+        if let Some(entry) = self.peers.get_mut(&peer) {
+            entry.score = entry.score.saturating_sub(2).max(-8);
+            entry.retry_at = now_ms.saturating_add(self.config.request_timeout_ms.max(1));
+        }
+    }
+
+    fn downloading_blocks(&self) -> bool {
+        self.requests
             .values()
-            .any(|pending| pending.kind == RequestKind::Blocks)
-        {
+            .any(|p| matches!(p.kind, RequestKind::Blocks { .. }))
+    }
+
+    /// Prefer reliable peers, then the furthest ahead.
+    fn continue_sync(&mut self, now_ms: u64) {
+        if self.downloading_blocks() {
             return;
         }
 
@@ -745,9 +885,9 @@ impl NodeEngine {
         let best = self
             .peers
             .iter()
-            .filter(|(_, peer)| peer.info.role == PeerRole::Node)
+            .filter(|(_, peer)| peer.info.role == PeerRole::Node && peer.retry_at <= now_ms)
             .filter(|(_, peer)| peer.head_height > head_height || peer.fork_cursor.is_some())
-            .max_by_key(|(_, peer)| peer.head_height)
+            .max_by_key(|(_, peer)| (peer.score, peer.head_height))
             .map(|(id, peer)| (*id, peer.fork_cursor, peer.info.max_blocks_per_response));
         let Some((peer, fork_cursor, peer_page)) = best else {
             return;
@@ -755,11 +895,20 @@ impl NodeEngine {
 
         let page = peer_page.min(self.config.max_blocks_per_response).max(1) as u64;
         let from_height = fork_cursor.unwrap_or(head_height + 1);
+        let to_height = from_height.saturating_add(page - 1);
         let request = Request::Blocks {
             from_height,
-            to_height: from_height + page - 1,
+            to_height,
         };
-        self.send_request(now_ms, peer, RequestKind::Blocks, request);
+        self.send_request(
+            now_ms,
+            peer,
+            RequestKind::Blocks {
+                from: from_height,
+                to: to_height,
+            },
+            request,
+        );
     }
 
     fn maybe_produce(&mut self, now_ms: u64) {
@@ -767,11 +916,7 @@ impl NodeEngine {
             return;
         }
         // Do not build on a head that is about to be replaced.
-        if self
-            .requests
-            .values()
-            .any(|pending| pending.kind == RequestKind::Blocks)
-        {
+        if self.downloading_blocks() {
             return;
         }
 
@@ -787,19 +932,28 @@ impl NodeEngine {
         }
         self.last_attempt = Some(attempt);
 
-        let built = match build_block(
+        let budget = (self.config.max_frame_len as usize).saturating_sub(FRAME_OVERHEAD);
+        let built = match build_block_with_budget(
             self.chain.params(),
             self.chain.head(),
             self.chain.head_state(),
             slot,
             self.mempool.candidates(),
             self.identity.as_ref(),
+            (
+                self.mempool.transaction_budget(budget),
+                Mempool::transaction_cost,
+            ),
         ) {
             Ok(built) => built,
             // Most of the time it is simply someone else's slot.
             Err(_) => return,
         };
 
+        if borax_network::framing::encoded_len(&built.block) > budget {
+            log::warn!("block exceeds the configured frame budget");
+            return;
+        }
         // Record the slot before the block can leave the node.
         if self.chain.record_proposal(slot).is_err() {
             self.notify(Notification::StorageError);
@@ -859,7 +1013,11 @@ impl NodeEngine {
             .values()
             .filter(|peer| peer.info.role == PeerRole::Node)
             .count();
-        let wanted = self.config.target_peers.saturating_sub(connected);
+        let wanted = self
+            .config
+            .target_peers
+            .saturating_sub(connected)
+            .min(self.config.max_connections.saturating_sub(self.peers.len()));
         if wanted == 0 {
             return;
         }
@@ -899,8 +1057,16 @@ impl NodeEngine {
     }
 
     fn expire_requests(&mut self, now_ms: u64) {
+        let expired = self
+            .requests
+            .values()
+            .find(|p| matches!(p.kind, RequestKind::Blocks { .. }) && p.deadline_ms <= now_ms)
+            .map(|p| p.peer);
         self.requests
             .retain(|_, pending| pending.deadline_ms > now_ms);
+        if let Some(peer) = expired {
+            self.sync_failed(now_ms, peer);
+        }
     }
 
     fn send_request(&mut self, now_ms: u64, peer: PeerId, kind: RequestKind, request: Request) {
@@ -956,7 +1122,19 @@ impl NodeEngine {
             }));
     }
 
-    fn drop_peer(&mut self, peer: PeerId, reason: DropReason) {
+    fn drop_peer(&mut self, now_ms: u64, peer: PeerId, reason: DropReason) {
+        if self.banned_until.len() >= self.config.max_connections
+            && let Some(oldest) = self
+                .banned_until
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(id, _)| *id)
+        {
+            self.banned_until.remove(&oldest);
+            self.book.unblock(&oldest);
+        }
+        self.banned_until
+            .insert(peer, now_ms.saturating_add(self.config.ban_duration_ms));
         self.book.block(peer);
         self.notify(Notification::PeerDropped { peer, reason });
         self.actions
@@ -973,6 +1151,11 @@ impl NodeEngine {
     }
 
     fn notify(&mut self, notification: Notification) {
+        match notification {
+            Notification::StorageError => self.counters.record_storage_error(),
+            Notification::BlockProduced { .. } => self.counters.record_block_produced(),
+            _ => {}
+        }
         self.actions.push(NodeAction::Notify(notification));
     }
 }

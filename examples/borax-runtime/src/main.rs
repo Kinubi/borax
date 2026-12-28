@@ -53,6 +53,9 @@ struct Init {
 
 #[derive(Args)]
 struct Run {
+    /// Serve unauthenticated /health and /metrics (default bind: 127.0.0.1:9090).
+    #[arg(long, num_args = 0..=1, default_missing_value = "127.0.0.1:9090")]
+    observability: Option<std::net::SocketAddr>,
     /// Where the node keeps its identity and database.
     #[arg(long, default_value = "data")]
     data_dir: PathBuf,
@@ -215,6 +218,14 @@ async fn run(args: Run) -> Result<()> {
     {
         options.iroh = iroh;
     }
+    let listener = match args.observability {
+        Some(addr) => Some(
+            tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("could not bind observability server at {addr}"))?,
+        ),
+        None => None,
+    };
     let running = node::start(options).await?;
 
     for address in &running.listen_addrs {
@@ -233,10 +244,21 @@ async fn run(args: Run) -> Result<()> {
         }
     }
 
-    // The runner already logs what the node does; here we only wait for
-    // Ctrl-C or for the node to stop on its own.
     let commands = running.commands.clone();
+    let http = async {
+        let Some(listener) = listener else {
+            return std::future::pending().await;
+        };
+        log::info!(
+            "observability listening on http://{}",
+            listener.local_addr()?
+        );
+        borax_runtime::observability::serve(listener, commands.clone())
+            .await
+            .context("observability server stopped")
+    };
     tokio::select! {
+        result = http => result,
         result = running.wait() => result,
         _ = tokio::signal::ctrl_c() => {
             log::info!("shutting down");

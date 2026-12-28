@@ -18,5 +18,6 @@
 pub mod genesis;
 pub mod keys;
 pub mod node;
+pub mod observability;
 pub mod platform;
 pub mod store;

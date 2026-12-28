@@ -60,6 +60,7 @@ borax-runtime run      [--data-dir DIR] (--genesis FILE | --dev) [--validator]
                     [--iroh] [--iroh-peer ID[@HOST:PORT]]... [--iroh-port N] [--iroh-advertise HOST:PORT]...
                     [--iroh-direct]
                     [--block-retention N] [--trusted-checkpoint PIN]
+                    [--observability [IP:PORT]]
 borax-runtime address  [--data-dir DIR]
 ```
 
@@ -69,6 +70,25 @@ Set `RUST_LOG=debug` for more detail.
 current finalized snapshot instead of verifying history from genesis.
 See [joining from a trusted checkpoint](../../docs/deployment.md#joining-from-a-trusted-checkpoint)
 for pin verification, rotation and restart instructions.
+
+## Monitoring
+
+HTTP is off by default. Use `run --dev --validator --observability` to
+listen on `127.0.0.1:9090`, or specify `--observability 127.0.0.1:9100`.
+There is no authentication or TLS. Keep the listener private.
+
+```sh
+curl -f http://127.0.0.1:9090/health
+curl -f http://127.0.0.1:9090/metrics
+```
+
+`/health` checks runner responsiveness, not synchronisation or consensus.
+Both endpoints return HTTP 503 if the runner stops or fails to reply within
+two seconds. `/metrics` exposes Prometheus text gauges for head and finalised
+height, connected and known peers, pending transactions, uptime in seconds
+and the sync target (omitted when absent). `borax_*_total` counters reset on
+restart. Local blocks also count as imports; transaction counts describe
+local activity, not unique transactions across the chain.
 
 ## Finding peers
 
@@ -86,8 +106,8 @@ borax-runtime run --genesis genesis.json --peer <address> \
     --advertise /ip4/203.0.113.7/tcp/4001
 ```
 
-`--no-discovery` restricts the node to the peers named on the command
-line.
+Signed peer records survive restarts in the node database. `--no-discovery`
+ignores the cache and restricts outbound connections to configured peers.
 
 ## Two networks at once
 

@@ -8,6 +8,8 @@ machine and have read the [README](../README.md).
 Read [What this is not ready for](#what-this-is-not-ready-for) before you
 put anything of value on a chain.
 
+For recovery checks and measurement limits, see the [release validation guide](validation.md).
+
 ## The parts
 
 | part | what it is | how many |
@@ -352,6 +354,11 @@ and key storage.
 
 ## Checking that it works
 
+For local monitoring, add `--observability` to `borax-runtime run`.
+Probe `http://127.0.0.1:9090/health` for runner responsiveness and scrape
+`/metrics` with Prometheus. See the [monitoring guide](../examples/borax-runtime/README.md#monitoring).
+Check chain progress independently:
+
 ```sh
 borax-wallet --genesis genesis.json --node <address> status
 ```
@@ -400,13 +407,14 @@ networks. It has not been audited. In particular:
   signers on servers.
 - **Checkpoint trust is manual.** Without a trusted pin, new nodes need
   a peer with full history.
-- **There are no metrics or health endpoints.** Monitoring means reading
-  logs or polling `status`.
+- **Monitoring is unauthenticated.** Keep the optional HTTP listener on
+  loopback or behind an authenticated proxy.
 - **Peer discovery limits what one malicious peer can do, not what many
   can.** A node whose first contacts are all hostile can be kept from the
   honest network; give nodes more than one bootstrap address.
-- **The address list is not persisted.** After a restart a node starts
-  again from the peers on its command line.
+- **Cached addresses can go stale.** Signed addresses survive restarts,
+  but keep several reachable bootstrap peers configured. `--no-discovery`
+  bypasses the cache.
 
 [architecture.md](architecture.md) describes the design behind each of
 these.

@@ -183,15 +183,31 @@ async fn followers_sync_and_a_transaction_is_included() {
     )
     .await;
 
+    let stats = tokio::time::timeout(Duration::from_secs(5), follower.stats())
+        .await
+        .expect("timed out waiting for follower stats")
+        .unwrap();
+    assert!(stats.head_height >= 3);
+    assert_eq!(stats.pending_transactions, 0);
+    assert_eq!(stats.node_counters.transactions_included, 1);
+    assert_eq!(stats.node_counters.blocks_produced, 0);
+
     // A node that is stopped and started again picks up where it was.
     follower.shutdown().await.unwrap();
+    let target = validator.stats().await.unwrap().head_height + 2;
+    wait_for(
+        &validator,
+        "blocks produced during the outage",
+        |n| matches!(n, Notification::BlockProduced { height, .. } if *height >= target),
+    )
+    .await;
     let mut restart_options = options(&follower_dir, &genesis, generate_identity());
     restart_options.peers = validator.listen_addrs.clone();
     let restarted = node::start(restart_options).await.unwrap();
     wait_for(
         &restarted,
         "the restarted follower to follow again",
-        |n| matches!(n, Notification::HeadChanged { height, .. } if *height >= 5),
+        |n| matches!(n, Notification::HeadChanged { height, .. } if *height >= target),
     )
     .await;
 

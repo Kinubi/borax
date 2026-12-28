@@ -368,6 +368,139 @@ fn two_validator_genesis(a: &SoftwareIdentity, b: &SoftwareIdentity) -> Genesis 
 }
 
 #[test]
+fn stats_measure_uptime_from_first_step_even_when_idle() {
+    let mut sim = Sim::new(Genesis::development());
+    let node = sim.add(identity(2), NodeConfig::default());
+    let engine = &mut sim.nodes[node].engine;
+    let fresh = engine.stats(100);
+    assert_eq!(fresh.uptime_ms, 0);
+    assert_eq!(fresh.sync_target, None);
+    assert_eq!(fresh.node_counters.blocks_produced, 0);
+    assert_eq!(fresh.node_counters.blocks_imported, 0);
+    assert_eq!(fresh.node_counters.transactions_received(), 0);
+    assert_eq!(fresh.node_counters.transactions_included, 0);
+    assert_eq!(fresh.node_counters.reorgs, 0);
+    assert_eq!(fresh.node_counters.storage_errors, 0);
+
+    engine.step(200, NodeInput::Tick);
+    engine.step(300, NodeInput::Tick);
+    assert_eq!(engine.stats(550).uptime_ms, 350);
+    assert_eq!(engine.stats(150).uptime_ms, 0);
+}
+
+#[test]
+fn stats_track_sync_sources_not_wallet_connections() {
+    let mut sim = Sim::new(Genesis::development());
+    let source = sim.add(dev_validator(), producing());
+    sim.slots(1..=3);
+    let follower = sim.add(identity(2), NodeConfig::default());
+    let wallet = sim.add(identity(3), NodeConfig::default());
+    let info = sim.info(wallet, PeerRole::Client);
+    sim.input(
+        follower,
+        NodeInput::Network(NetworkEvent::PeerConnected { info }),
+    );
+    assert_eq!(
+        sim.nodes[follower].engine.stats(sim.now_ms).sync_target,
+        None
+    );
+    sim.connect(source, follower);
+    let stats = sim.nodes[follower].engine.stats(sim.now_ms);
+    assert_eq!(stats.connected_peers, 2);
+    assert_eq!(stats.sync_target, Some(3));
+    assert_eq!(stats.node_counters.blocks_imported, 3);
+    assert_eq!(stats.node_counters.blocks_produced, 0);
+    sim.disconnect(source, follower);
+    assert_eq!(
+        sim.nodes[follower].engine.stats(sim.now_ms).sync_target,
+        None
+    );
+}
+
+#[test]
+fn stats_count_submission_outcomes_and_local_imports_once() {
+    let mut sim = Sim::new(Genesis::development());
+    let node = sim.add(dev_validator(), producing());
+    let tx = transfer(&sim.genesis, &dev_validator(), &identity(9), 250, 0, 3);
+    sim.input(node, NodeInput::SubmitTransaction(tx.clone()));
+    sim.input(node, NodeInput::SubmitTransaction(tx));
+    let before = sim.nodes[node].engine.stats(sim.now_ms);
+    assert_eq!(before.pending_transactions, 1);
+    assert_eq!(before.node_counters.transactions_accepted, 1);
+    assert_eq!(before.node_counters.transactions_rejected, 1);
+    assert_eq!(before.node_counters.transactions_received(), 2);
+
+    sim.slot(1);
+    sim.slot(1);
+    let after = sim.nodes[node].engine.stats(sim.now_ms);
+    assert_eq!(after.head_height, 1);
+    assert_eq!(after.pending_transactions, 0);
+    assert_eq!(after.node_counters.blocks_produced, 1);
+    assert_eq!(after.node_counters.blocks_imported, 1);
+    assert_eq!(after.node_counters.transactions_included, 1);
+    assert_eq!(after.node_counters.reorgs, 0);
+    assert_eq!(before.node_counters.transactions_included, 0);
+}
+
+#[test]
+fn stats_at_slot_boundary_do_not_skip_production() {
+    use crate::runner::{LocalCommand, NodeChannels, Platform, run};
+    use core::cell::Cell;
+    use core::task::{Context, Waker};
+
+    struct Clock(Cell<u64>);
+    impl Platform for &Clock {
+        fn now_ms(&self) -> u64 {
+            self.0.get()
+        }
+
+        async fn sleep_ms(&self, duration_ms: u64) {
+            let deadline = self.now_ms() + duration_ms;
+            core::future::poll_fn(|_| {
+                if self.now_ms() >= deadline {
+                    core::task::Poll::Ready(())
+                } else {
+                    core::task::Poll::Pending
+                }
+            })
+            .await
+        }
+    }
+
+    let genesis = Genesis::development();
+    let clock = Clock(Cell::new(genesis.params.slot_start_ms(0)));
+    let engine = NodeEngine::new(
+        &genesis,
+        Box::new(MemoryStore::new()),
+        Box::new(dev_validator()),
+        producing(),
+    )
+    .unwrap();
+    let (_events, network_events) = async_channel::unbounded();
+    let (network_commands, _commands) = async_channel::unbounded();
+    let (local, local_commands) = async_channel::unbounded();
+    let (notify, notifications) = async_channel::unbounded();
+    let channels = NodeChannels {
+        network_events,
+        network_commands,
+        local_commands,
+        notifications: Some(notify),
+    };
+    let mut runner = core::pin::pin!(run(engine, &clock, channels));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(runner.as_mut().poll(&mut cx).is_pending());
+    clock.0.set(genesis.params.slot_start_ms(1));
+    let (reply, stats) = async_channel::bounded(1);
+    local.try_send(LocalCommand::GetStats(reply)).unwrap();
+    assert!(runner.as_mut().poll(&mut cx).is_pending());
+    assert!(stats.try_recv().is_ok());
+    assert!(
+        core::iter::from_fn(|| notifications.try_recv().ok())
+            .any(|n| matches!(n, Notification::BlockProduced { height: 1, .. }))
+    );
+}
+
+#[test]
 fn validator_produces_and_follower_follows() {
     let mut sim = Sim::new(Genesis::development());
     let validator = sim.add(dev_validator(), producing());
@@ -378,6 +511,10 @@ fn validator_produces_and_follower_follows() {
 
     assert_eq!(sim.height(validator), 5);
     assert_eq!(sim.height(follower), 5);
+    assert_eq!(
+        sim.nodes[follower].engine.stats(sim.now_ms).sync_target,
+        Some(5)
+    );
     assert_eq!(sim.head(validator), sim.head(follower));
     assert!(
         sim.nodes[validator]
@@ -519,9 +656,12 @@ fn checkpoint_rejects_corruption_and_wrong_genesis_before_install() {
     };
     let mut target = open(&genesis);
     genesis.params.chain_id += 1;
-    assert!(!open(&genesis).install_checkpoint(pin, &bytes).unwrap());
+    assert_eq!(
+        open(&genesis).install_checkpoint(pin, &bytes).unwrap(),
+        None
+    );
     *bytes.last_mut().unwrap() ^= 1;
-    assert!(!target.install_checkpoint(pin, &bytes).unwrap());
+    assert_eq!(target.install_checkpoint(pin, &bytes).unwrap(), None);
     assert_eq!(target.head().height, 0);
     assert_eq!(target.canonical_hash(1).unwrap(), None);
 }
@@ -589,13 +729,80 @@ fn checkpoint_resumes_at_the_same_offset_after_timeout_and_bounds_total() {
 }
 
 #[test]
+fn checkpoint_survives_lost_status_and_reports_installed_head() {
+    let mut genesis = Genesis::development();
+    genesis.params.finality_depth = 1;
+    let mut sim = Sim::new(genesis);
+    let source = sim.add(dev_validator(), producing());
+    sim.slots(1..=2);
+    let info = sim.info(source, PeerRole::Node);
+    let peer = info.peer;
+    let chain = sim.nodes[source].engine.chain();
+    let pin = chain.checkpoint_pin().unwrap();
+    let hash = chain.finalized().hash();
+    let (total, bytes) = chain
+        .checkpoint_chunk(pin, 0, 65536, 65536)
+        .unwrap()
+        .unwrap();
+    let joiner = sim.add(
+        identity(3),
+        NodeConfig {
+            trusted_checkpoint: Some(pin),
+            request_timeout_ms: 100,
+            discovery_interval_ms: None,
+            ..NodeConfig::default()
+        },
+    );
+    let engine = &mut sim.nodes[joiner].engine;
+    engine.step(0, NodeInput::Network(NetworkEvent::PeerConnected { info }));
+    let id = engine
+        .step(100, NodeInput::Tick)
+        .into_iter()
+        .find_map(|a| match a {
+            NodeAction::Network(NetworkCommand::Request {
+                id,
+                request: Request::Checkpoint { offset: 0, .. },
+                ..
+            }) => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    let actions = engine.step(
+        101,
+        NodeInput::Network(NetworkEvent::Response {
+            peer,
+            id,
+            response: Response::Checkpoint { total, bytes },
+        }),
+    );
+    assert!(actions.iter().any(
+        |a| matches!(a, NodeAction::Notify(Notification::HeadChanged {
+        height: 1, slot: 1, hash: h, transactions: 0, reverted: 0
+    }) if *h == hash)
+    ));
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        NodeAction::Network(NetworkCommand::Request {
+            request: Request::Status,
+            ..
+        })
+    )));
+}
+
+#[test]
 fn checkpoint_install_recovers_before_anchor_publication() {
     use crate::chain::{Chain, ChainConfig};
     use crate::store::{Column, StoreError};
 
-    struct Interrupted(MemoryStore, bool);
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Interrupted(MemoryStore, bool, Arc<AtomicUsize>);
     impl KeyValueStore for Interrupted {
         fn get(&self, column: Column, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+            if column == Column::Snapshots {
+                self.2.fetch_add(1, Ordering::Relaxed);
+            }
             self.0.get(column, key)
         }
 
@@ -627,9 +834,10 @@ fn checkpoint_install_recovers_before_anchor_publication() {
         snapshot_interval: 1,
         block_retention: None,
     };
+    let reads = Arc::new(AtomicUsize::new(0));
     let mut target = Chain::open(
         &genesis,
-        Box::new(Interrupted(MemoryStore::new(), false)),
+        Box::new(Interrupted(MemoryStore::new(), false, reads.clone())),
         config,
     )
     .unwrap();
@@ -645,6 +853,33 @@ fn checkpoint_install_recovers_before_anchor_publication() {
         reopened.canonical_hash(1).unwrap(),
         Some(reopened.head_hash())
     );
+    let mut store = reopened.into_store();
+    store
+        .delete(Column::Canonical, &1u64.to_be_bytes())
+        .unwrap();
+    let repaired = Chain::open(&genesis, store, config).unwrap();
+    reads.store(0, Ordering::Relaxed);
+    assert_eq!(
+        repaired.canonical_hash(1).unwrap(),
+        Some(repaired.head_hash())
+    );
+    assert_eq!(
+        repaired
+            .checkpoint_chunk(pin, 0, 32, 65536)
+            .unwrap()
+            .unwrap()
+            .1,
+        bytes[..32]
+    );
+    assert_eq!(
+        repaired
+            .checkpoint_chunk(pin, 32, 65536, 65536)
+            .unwrap()
+            .unwrap()
+            .1,
+        bytes[32..]
+    );
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -672,6 +907,30 @@ fn blocks_relay_across_a_middle_node() {
         let engine = &sim.nodes[node].engine;
         assert_eq!(engine.account(&identity(9).verifying_key()).balance, 250);
         assert!(engine.mempool().is_empty());
+    }
+}
+
+#[test]
+fn production_splits_transactions_across_sendable_frames() {
+    let mut sim = Sim::new(Genesis::development());
+    let validator = sim.add(
+        dev_validator(),
+        NodeConfig {
+            max_frame_len: 480,
+            ..producing()
+        },
+    );
+    for nonce in 0..2 {
+        let tx = transfer(&sim.genesis, &dev_validator(), &identity(9), 250, nonce, 3);
+        sim.input(validator, NodeInput::SubmitTransaction(tx));
+    }
+    for slot in 1..=2 {
+        sim.slot(slot);
+        let engine = &sim.nodes[validator].engine;
+        let block = engine.chain().block(&sim.head(validator)).unwrap().unwrap();
+        assert_eq!(block.transactions.len(), 1);
+        assert!(borax_network::framing::encode(&Request::AnnounceBlock(block), 480).is_ok());
+        assert_eq!(engine.mempool().len(), 2 - slot as usize);
     }
 }
 
@@ -853,6 +1112,32 @@ fn stored_block_count_is_bounded() {
         .filter(|height| chain.canonical_hash(*height).unwrap().is_some())
         .count();
     assert!(kept <= 14, "kept {kept} canonical blocks");
+}
+
+#[test]
+fn partition_after_finalization_preserves_the_shared_prefix() {
+    let (a, b) = (identity(31), identity(32));
+    let mut genesis = two_validator_genesis(&a, &b);
+    genesis.params.finality_depth = 16;
+    let mut sim = Sim::new(genesis);
+    let left = sim.add(a, producing());
+    let right = sim.add(b, producing());
+    sim.connect(left, right);
+    sim.slots(1..=20);
+    assert_eq!(sim.head(left), sim.head(right));
+    let shared = sim.head(left);
+    assert!(sim.nodes[left].engine.stats(sim.now_ms).finalized_height > 0);
+    sim.disconnect(left, right);
+    sim.slots(21..=32);
+    assert_ne!(sim.head(left), sim.head(right));
+    sim.connect(left, right);
+    sim.slots(33..=52);
+    assert_eq!(sim.head(left), sim.head(right));
+    assert!(sim.nodes[left].engine.stats(sim.now_ms).finalized_height > 20);
+    for index in [left, right] {
+        let chain = sim.nodes[index].engine.chain();
+        assert_eq!(chain.canonical_hash(20).unwrap(), Some(shared));
+    }
 }
 
 #[test]
@@ -1119,6 +1404,135 @@ fn wake_time_follows_slots_and_request_deadlines() {
     // With a peer connected, the next thing due is the discovery round,
     // one interval after the first step.
     assert_eq!(follower.next_wake_ms(27_000), Some(42_000));
+}
+
+#[test]
+fn failed_block_download_uses_another_peer_and_retries_after_cooldown() {
+    for timeout in [true, false] {
+        let mut sim = Sim::new(Genesis::development());
+        let a = sim.add(identity(1), NodeConfig::default());
+        let b = sim.add(identity(2), NodeConfig::default());
+        let follower = sim.add(
+            identity(3),
+            NodeConfig {
+                request_timeout_ms: 100,
+                discovery_interval_ms: None,
+                ..NodeConfig::default()
+            },
+        );
+        let first = sim.info(a, PeerRole::Node);
+        let second = sim.info(b, PeerRole::Node);
+        let mut status = sim.nodes[a].engine.status();
+        let engine = &mut sim.nodes[follower].engine;
+        let request = |actions: Vec<NodeAction>| {
+            actions.into_iter().find_map(|a| match a {
+                NodeAction::Network(NetworkCommand::Request { peer, id, request }) => {
+                    Some((peer, id, request))
+                }
+                _ => None,
+            })
+        };
+        let mut advertise = |info: PeerInfo, height| {
+            let (peer, id, _) =
+                request(engine.step(0, NodeInput::Network(NetworkEvent::PeerConnected { info })))
+                    .unwrap();
+            status.head_height = height;
+            request(engine.step(
+                0,
+                NodeInput::Network(NetworkEvent::Response {
+                    peer,
+                    id,
+                    response: Response::Status(status.clone()),
+                }),
+            ))
+        };
+        let (peer, id, _) = advertise(first, 100).unwrap();
+        let backup = second.peer;
+        assert!(advertise(second, 10).is_none());
+        let now = if timeout { 100 } else { 1 };
+        let event = if timeout {
+            NodeInput::Tick
+        } else {
+            NodeInput::Network(NetworkEvent::RequestFailed { peer, id })
+        };
+        let (next, id, page) = request(engine.step(now, event)).unwrap();
+        assert_eq!(next, backup);
+        assert!(matches!(page, Request::Blocks { from_height: 1, .. }));
+        assert_eq!(engine.peer_score(&peer), Some(-2));
+        assert!(
+            request(engine.step(
+                now + 1,
+                NodeInput::Network(NetworkEvent::RequestFailed { peer: backup, id })
+            ))
+            .is_none()
+        );
+        assert_eq!(engine.next_wake_ms(now + 1), Some(now + 100));
+        assert_eq!(
+            request(engine.step(now + 100, NodeInput::Tick)).unwrap().0,
+            peer
+        );
+    }
+}
+
+#[test]
+fn request_windows_reset_and_temporary_bans_expire() {
+    let mut sim = Sim::new(Genesis::development());
+    let a = sim.add(identity(1), NodeConfig::default());
+    let b = sim.add(identity(2), NodeConfig::default());
+    let follower = sim.add(
+        identity(3),
+        NodeConfig {
+            max_connections: 1,
+            requests_per_second: 1,
+            ban_duration_ms: 5000,
+            ..NodeConfig::default()
+        },
+    );
+    let first = sim.info(a, PeerRole::Client);
+    let second = sim.info(b, PeerRole::Client);
+    let peer = first.peer;
+    let engine = &mut sim.nodes[follower].engine;
+    let connect = |info| NodeInput::Network(NetworkEvent::PeerConnected { info });
+    let ask = || {
+        NodeInput::Network(NetworkEvent::Request {
+            peer,
+            id: 1,
+            request: Request::Status,
+        })
+    };
+    engine.step(0, connect(first.clone()));
+    assert!(matches!(
+        engine.step(0, connect(second)).as_slice(),
+        [NodeAction::Network(NetworkCommand::Disconnect { .. })]
+    ));
+    engine.step(0, ask());
+    engine.step(1000, ask());
+    engine.step(
+        1000,
+        NodeInput::Network(NetworkEvent::PeerDisconnected { peer }),
+    );
+    engine.step(1000, connect(first.clone()));
+    assert_eq!(engine.peer_count(), 1);
+    engine.step(1001, ask());
+    assert_eq!(engine.peer_count(), 0);
+    engine.step(6000, connect(first.clone()));
+    assert_eq!(engine.peer_count(), 0);
+    engine.step(6001, connect(first));
+    assert_eq!(engine.peer_count(), 1);
+}
+
+#[test]
+fn restored_peer_is_dialled_without_a_bootstrap_connection() {
+    let mut sim = Sim::new(Genesis::development());
+    let source = sim.add(identity(1), NodeConfig::default());
+    let follower = sim.add(identity(2), NodeConfig::default());
+    sim.listen(source);
+    sim.connect(source, follower);
+    sim.disconnect(source, follower);
+    let store = sim.nodes.remove(follower).engine.into_store();
+    let restarted = sim.add_with_store(identity(2), NodeConfig::default(), store);
+    sim.input(restarted, NodeInput::Tick);
+    assert!(sim.linked(source, restarted));
 }
 
 #[test]

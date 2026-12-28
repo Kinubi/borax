@@ -85,8 +85,9 @@ it. With `block_retention` set, old blocks are deleted, which keeps flash
 usage flat on small devices at the cost of not being able to serve peers
 that sync from genesis.
 
-**Sync.** One block download runs at a time, from the peer that is furthest
-ahead. If a peer announces a block on a fork the node has not seen, the node
+**Sync.** One block download runs at a time. The node prefers reliable
+sources, then higher tips. Failed downloads cool down for one request timeout
+while another peer can take over. If a peer announces a block on a fork the node has not seen, the node
 fetches that fork from the last finalized height.
 
 **Checkpoint bootstrap.** For a fresh store, set `NodeConfig::trusted_checkpoint`
@@ -104,7 +105,8 @@ and sequence replaces a pending one only if it pays a higher fee. When the
 pool is full the cheapest transaction is evicted. Transactions in blocks
 that lose a reorganisation go back into the pool.
 
-**Block production.** With `produce_blocks` enabled, the node proposes in
+**Block production.** Transactions are selected to fit `max_frame_len`
+including header and protocol overhead. With `produce_blocks` enabled, the node proposes in
 the slots where its identity is the selected validator. The last proposed
 slot is stored before the block leaves the node, so a restart cannot cause a
 second, conflicting proposal for the same slot.
@@ -113,7 +115,9 @@ second, conflicting proposal for the same slot.
 A second, different header is evidence of equivocation, and the engine
 submits a slash transaction containing both.
 
-**Misbehaving peers.** A peer that sends an invalid block is disconnected.
+**Peer limits.** `max_connections` caps connected identities across transports.
+Exceeding `requests_per_second` in a one-second window or sending an invalid
+block causes disconnection and a temporary ban for `ban_duration_ms`.
 
 **Peer discovery.** The engine collects the addresses its transports
 report, signs them into a record, and answers `Peers` requests with that
@@ -122,7 +126,8 @@ connecting and once per `discovery_interval_ms` after that, keeps up to
 `max_known_peers` of them, and dials known nodes while fewer than
 `target_peers` are connected. Unreachable nodes are retried with growing
 gaps and then forgotten. Setting `discovery_interval_ms` to `None` turns
-all of this off.
+all of this off. Signed records are saved on change and verified again on
+restart, so discovery can resume without an active bootstrap connection.
 
 ## Configuration
 

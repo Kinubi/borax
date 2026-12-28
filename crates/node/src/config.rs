@@ -6,6 +6,12 @@ use borax_network::wire::{DEFAULT_MAX_BLOCKS_PER_RESPONSE, DEFAULT_MAX_FRAME_LEN
 /// different configurations still agree on the chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeConfig {
+    /// Authenticated nodes and clients combined, across transports.
+    pub max_connections: usize,
+    /// Inbound requests allowed per identity in a one-second window.
+    pub requests_per_second: u32,
+    /// How long to refuse a peer dropped for a protocol violation.
+    pub ban_duration_ms: u64,
     /// Bootstrap a fresh store from this operator-trusted checkpoint instead
     /// of replaying genesis. Never obtained from the peer being queried.
     pub trusted_checkpoint: Option<borax_core::crypto::Hash>,
@@ -43,6 +49,9 @@ pub struct NodeConfig {
 impl Default for NodeConfig {
     fn default() -> Self {
         Self {
+            max_connections: 64,
+            requests_per_second: 512,
+            ban_duration_ms: 60_000,
             trusted_checkpoint: None,
             max_checkpoint_bytes: 8 * 1024 * 1024,
             produce_blocks: false,
@@ -65,6 +74,7 @@ impl NodeConfig {
     pub fn embedded() -> Self {
         Self {
             max_blocks_per_response: 8,
+            max_connections: 8,
             max_checkpoint_bytes: 256 * 1024,
             block_retention: Some(256),
             mempool_capacity: 128,

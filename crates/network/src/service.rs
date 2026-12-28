@@ -388,8 +388,8 @@ impl<T: Transport> Service<T> {
     fn on_transport(&mut self, event: TransportEvent<T::Stream>) {
         match event {
             TransportEvent::Connected { remote, dialer } => {
-                if !self.links.contains_key(&remote) {
-                    self.start_handshake(&remote);
+                if !self.links.contains_key(&remote) && !self.start_handshake(&remote) {
+                    return;
                 }
                 if dialer && matches!(self.links.get(&remote), Some(Link::Handshaking { .. })) {
                     self.send_hello(remote);
@@ -405,8 +405,8 @@ impl<T: Transport> Service<T> {
                 protocol: Protocol::Hello,
                 mut stream,
             } => {
-                if !self.links.contains_key(&remote) {
-                    self.start_handshake(&remote);
+                if !self.links.contains_key(&remote) && !self.start_handshake(&remote) {
+                    return;
                 }
                 let limit = self.transport.sleep(self.config.handshake_timeout);
                 self.tasks.push(Box::pin(async move {
@@ -434,7 +434,12 @@ impl<T: Transport> Service<T> {
         }
     }
 
-    fn start_handshake(&mut self, remote: &[u8]) {
+    fn start_handshake(&mut self, remote: &[u8]) -> bool {
+        if self.links.len() >= self.config.max_peers {
+            log::debug!("refusing handshake at the connection limit");
+            self.transport.disconnect(remote);
+            return false;
+        }
         let epoch = self.next_epoch;
         self.next_epoch += 1;
         self.links.insert(
@@ -451,6 +456,7 @@ impl<T: Transport> Service<T> {
             deadline.await;
             Done::HandshakeDeadline { remote, epoch }
         }));
+        true
     }
 
     fn send_hello(&mut self, remote: Vec<u8>) {

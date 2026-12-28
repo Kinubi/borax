@@ -144,6 +144,10 @@ The block and state are concatenated in that order. Each reply carries the
 total length and the next `min(remaining, negotiated frame size - 64)` bytes.
 One request is outstanding at a time. The node retries at the current
 offset after a timeout or reconnection; partial downloads are memory-only.
+If the initial status exchange fails, an authenticated node peer becomes
+eligible after the request timeout. The source lazily caches one encoded
+bundle within its configured size limit until the anchor changes. Installation
+emits `HeadChanged` before normal block catch-up.
 
 The receiver checks the pin before decoding, then verifies the block
 signature, transaction root and state root. It flushes the block and
@@ -153,8 +157,13 @@ index and anchor. The bootstrap height remains a lower bound on history
 even after subsequent snapshots replace the initial anchor.
 
 On connecting, nodes exchange `Status`. A node that is behind requests
-blocks by height range from the peer that is furthest ahead, one request at
-a time, until it has caught up. When a peer announces a block whose parent
+blocks by height range, one request at a time. Among eligible peers it
+prefers the highest reliability score, breaking ties by advertised height.
+Each connection starts at zero. A completed nonempty page earns one point;
+timeouts, failed requests and responses of the wrong type or range cost two
+points and put that source on cooldown for one request timeout. Scores
+stay between -8 and 8. Another source can take over immediately.
+When a peer announces a block whose parent
 is unknown but whose height is not ahead, the peer is on another fork, and
 the node downloads that fork from its last finalized height and lets fork
 choice decide.
@@ -164,6 +173,12 @@ the one they came from. There is no gossip mesh; with the small peer
 counts this design targets, announcing to everyone is the simpler choice.
 
 ### Block production
+
+The node budgets transactions against its own frame size, reserving 64
+bytes for protocol overhead and space for the signed header. If a transaction
+does not fit, later nonces from that sender wait too. Other senders can
+still fill the block. Only transactions successfully applied to the staged
+state consume the budget. This is local policy, not a new consensus rule.
 
 On a tick in a new slot, a node with `produce_blocks` set asks core to
 build a block. If the node's identity is not the slot's proposer this
@@ -258,15 +273,26 @@ than trusted:
   addresses of nodes that have gone away stop circulating.
 - A node that cannot be reached is retried with doubling gaps and
   forgotten after four attempts. A peer dropped for breaking the rules is
-  not learned again.
+  not learned again until its temporary ban ends.
 
 This limits what one peer can do to another's view of the network. It
 does not stop an attacker who controls every node a newcomer first talks
 to; no discovery scheme does, which is why a node should be started with
 more than one known address when it matters.
 
-The list is kept in memory. After a restart a node begins again from its
-configured addresses.
+The node stores changed signed records and their sources in `Meta`.
+It rechecks signatures and admission limits on restart. Disabling
+discovery skips both cache loading and writes. Dial timers, connection
+scores and bans are not persisted.
+
+The default aggregate connection limit is 64 (8 for embedded nodes).
+Each transport also counts pending handshakes toward its own limit.
+An identity exceeding 512 requests in a fixed one-second window is
+disconnected. Windows follow the identity across reconnects. At most twice
+the connection limit can have active windows; new identities are refused
+when that table is full. The default ban lasts 60 seconds, including for invalid
+blocks and incompatible chains. The ban list holds at most as many entries
+as the connection limit and evicts the earliest expiry first.
 
 ### Bridging
 
