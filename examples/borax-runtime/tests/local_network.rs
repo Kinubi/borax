@@ -44,6 +44,55 @@ async fn wait_for(
 }
 
 #[tokio::test]
+async fn fresh_database_bootstraps_over_libp2p_without_full_history() {
+    use borax_node::config::NodeConfig;
+    use borax_node::engine::{NodeEngine, NodeInput};
+    use borax_runtime::store::SledStore;
+
+    let key = generate_identity();
+    let mut genesis = fast_chain(&key);
+    genesis.params.genesis_time_ms -= 10_000;
+    genesis.params.finality_depth = 2;
+    let source_dir = tempfile::tempdir().unwrap();
+    // Seed a stationary pruned source so the anchor cannot rotate mid-test.
+    let mut seed = NodeEngine::new(
+        &genesis,
+        Box::new(SledStore::open(&source_dir.path().join("db")).unwrap()),
+        Box::new(key),
+        NodeConfig {
+            produce_blocks: true,
+            block_retention: Some(2),
+            ..NodeConfig::default()
+        },
+    )
+    .unwrap();
+    for slot in 1..=8 {
+        seed.step(genesis.params.slot_start_ms(slot), NodeInput::Tick);
+    }
+    assert_eq!(seed.status().earliest_height, 6);
+    let pin = seed.chain().checkpoint_pin().unwrap();
+    let expected = seed.status().head_hash;
+    drop(seed);
+    let source = node::start(options(&source_dir, &genesis, generate_identity()))
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut follower = options(&dir, &genesis, generate_identity());
+    follower.node.trusted_checkpoint = Some(pin);
+    follower.node.max_frame_len = 384;
+    follower.peers = source.listen_addrs.clone();
+    let follower = node::start(follower).await.unwrap();
+    wait_for(
+        &follower,
+        "checkpoint and subsequent blocks",
+        |n| matches!(n, Notification::HeadChanged { hash, .. } if *hash == expected),
+    )
+    .await;
+    follower.shutdown().await.unwrap();
+    source.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn followers_sync_and_a_transaction_is_included() {
     let validator_key = generate_identity();
     let genesis = fast_chain(&validator_key);

@@ -6,6 +6,11 @@ use borax_network::wire::{DEFAULT_MAX_BLOCKS_PER_RESPONSE, DEFAULT_MAX_FRAME_LEN
 /// different configurations still agree on the chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeConfig {
+    /// Bootstrap a fresh store from this operator-trusted checkpoint instead
+    /// of replaying genesis. Never obtained from the peer being queried.
+    pub trusted_checkpoint: Option<borax_core::crypto::Hash>,
+    /// Maximum encoded checkpoint to buffer or serve. Zero disables serving.
+    pub max_checkpoint_bytes: u32,
     /// Propose blocks when the node's identity is the selected validator.
     pub produce_blocks: bool,
     /// Largest network frame this node sends or accepts.
@@ -38,6 +43,8 @@ pub struct NodeConfig {
 impl Default for NodeConfig {
     fn default() -> Self {
         Self {
+            trusted_checkpoint: None,
+            max_checkpoint_bytes: 8 * 1024 * 1024,
             produce_blocks: false,
             max_frame_len: DEFAULT_MAX_FRAME_LEN,
             max_blocks_per_response: DEFAULT_MAX_BLOCKS_PER_RESPONSE,
@@ -58,6 +65,7 @@ impl NodeConfig {
     pub fn embedded() -> Self {
         Self {
             max_blocks_per_response: 8,
+            max_checkpoint_bytes: 256 * 1024,
             block_retention: Some(256),
             mempool_capacity: 128,
             target_peers: 4,

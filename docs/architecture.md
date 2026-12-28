@@ -95,7 +95,7 @@ are destroyed.
   guarantee. A network split for longer than the finality window does not
   heal by itself.
 - Nothing penalises a validator for being offline.
-- There are no smart contracts, no light-client proofs and no state sync.
+- There are no smart contracts, light-client proofs or trustless state sync.
 
 ## The node (`borax-node`)
 
@@ -136,6 +136,22 @@ are deleted, which bounds storage on small devices.
 
 ### Sync
 
+Genesis replay is the default. With an operator pin, a fresh node first
+requests the matching finalized anchor from a peer on the same chain.
+The pin is `tagged_hash("borax/checkpoint/v1", [genesis_hash, postcard(block),
+state.to_bytes()])`. A peer supplies bytes, never authority to select a pin.
+The block and state are concatenated in that order. Each reply carries the
+total length and the next `min(remaining, negotiated frame size - 64)` bytes.
+One request is outstanding at a time. The node retries at the current
+offset after a timeout or reconnection; partial downloads are memory-only.
+
+The receiver checks the pin before decoding, then verifies the block
+signature, transaction root and state root. It flushes the block and
+snapshot before committing the `bootstrap` metadata (pin, hash, height).
+If interrupted after that commit, opening the store completes the canonical
+index and anchor. The bootstrap height remains a lower bound on history
+even after subsequent snapshots replace the initial anchor.
+
 On connecting, nodes exchange `Status`. A node that is behind requests
 blocks by height range from the peer that is furthest ahead, one request at
 a time, until it has caught up. When a peer announces a block whose parent
@@ -173,6 +189,7 @@ One request/response protocol:
 |---|---|
 | `Status` | head, finalized height, genesis hash |
 | `Blocks { from, to }` | canonical blocks in that range, capped by count and size |
+| `Checkpoint { pin, offset }` | total byte length and a chunk of the current finalized snapshot bundle |
 | `AnnounceBlock(block)` | `Ack` |
 | `AnnounceTransaction(tx)` | `Ack` |
 | `Account { key }` | balance, nonce, stake |

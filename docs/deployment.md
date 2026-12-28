@@ -245,8 +245,34 @@ for a wallet on the same machine.
 
 `--block-retention N` keeps only the last `N` blocks on disk. A node
 started that way cannot serve the full history to a node that syncs from
-genesis, and there is no state sync, so make sure at least one long-lived
-node on the network runs without it.
+genesis. Keep an archival node for independent verification from genesis.
+
+### Joining from a trusted checkpoint
+
+By default a new node verifies the chain from genesis. If only pruned peers
+are available, an operator can instead vouch for a finalized snapshot. On a
+trusted source running this version, find the latest `checkpoint at height
+H: PIN` log line (also printed on restart once a snapshot exists). Confirm
+the chain and height with the operator over an authenticated channel. **Do
+not take the pin from an arbitrary peer.** The pin authenticates the bytes,
+not the history leading up to them. It is not a block hash or a vote.
+
+```sh
+borax-runtime run --genesis genesis.json --data-dir fresh-follower \
+    --peer "$SOURCE_MULTIADDR" --trusted-checkpoint "$PIN"
+```
+
+Use the 64 hex digits from the log and a fresh data directory. The source
+serves only its current snapshot. If it rotates before download finishes,
+confirm a new pin and restart the still-empty follower with it. A node
+waiting for a pin does not propose blocks or silently switch to genesis
+replay. To replay instead, omit the flag and use a fresh store and a peer
+with full history.
+
+After installation the node downloads newer blocks normally. Keep the same
+pin or omit it on restart. A different pin cannot overwrite an initialized
+chain. A node bootstrapped this way cannot supply earlier history, even
+without `--block-retention`.
 
 ## 5. Use a wallet
 
@@ -346,7 +372,7 @@ prints the node's head, slot and finalized height. On a healthy network:
 | no peers at all | firewall on the listening side, or a wrong peer id in `--peer` |
 | connects, then drops at once | different genesis files |
 | a node is never found by others | it has no `--advertise` and is not reachable at the addresses it listens on |
-| follower stays at height 0 | its clock is wrong, or every peer it has prunes history |
+| follower stays at height 0 | check clock, history availability, and whether a peer still serves the requested pin |
 | validator never proposes | not started with `--validator`, or its stake is below `min_stake`, or it staked in the current epoch |
 
 ## Upgrading
@@ -372,8 +398,8 @@ networks. It has not been audited. In particular:
   side.
 - **Keys are stored unencrypted**, and there is no support for hardware
   signers on servers.
-- **There is no state sync.** New nodes replay the chain from genesis, so
-  the network depends on at least one node keeping full history.
+- **Checkpoint trust is manual.** Without a trusted pin, new nodes need
+  a peer with full history.
 - **There are no metrics or health endpoints.** Monitoring means reading
   logs or polling `status`.
 - **Peer discovery limits what one malicious peer can do, not what many
