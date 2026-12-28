@@ -519,9 +519,12 @@ fn checkpoint_rejects_corruption_and_wrong_genesis_before_install() {
     };
     let mut target = open(&genesis);
     genesis.params.chain_id += 1;
-    assert!(!open(&genesis).install_checkpoint(pin, &bytes).unwrap());
+    assert_eq!(
+        open(&genesis).install_checkpoint(pin, &bytes).unwrap(),
+        None
+    );
     *bytes.last_mut().unwrap() ^= 1;
-    assert!(!target.install_checkpoint(pin, &bytes).unwrap());
+    assert_eq!(target.install_checkpoint(pin, &bytes).unwrap(), None);
     assert_eq!(target.head().height, 0);
     assert_eq!(target.canonical_hash(1).unwrap(), None);
 }
@@ -589,13 +592,80 @@ fn checkpoint_resumes_at_the_same_offset_after_timeout_and_bounds_total() {
 }
 
 #[test]
+fn checkpoint_survives_lost_status_and_reports_installed_head() {
+    let mut genesis = Genesis::development();
+    genesis.params.finality_depth = 1;
+    let mut sim = Sim::new(genesis);
+    let source = sim.add(dev_validator(), producing());
+    sim.slots(1..=2);
+    let info = sim.info(source, PeerRole::Node);
+    let peer = info.peer;
+    let chain = sim.nodes[source].engine.chain();
+    let pin = chain.checkpoint_pin().unwrap();
+    let hash = chain.finalized().hash();
+    let (total, bytes) = chain
+        .checkpoint_chunk(pin, 0, 65536, 65536)
+        .unwrap()
+        .unwrap();
+    let joiner = sim.add(
+        identity(3),
+        NodeConfig {
+            trusted_checkpoint: Some(pin),
+            request_timeout_ms: 100,
+            discovery_interval_ms: None,
+            ..NodeConfig::default()
+        },
+    );
+    let engine = &mut sim.nodes[joiner].engine;
+    engine.step(0, NodeInput::Network(NetworkEvent::PeerConnected { info }));
+    let id = engine
+        .step(100, NodeInput::Tick)
+        .into_iter()
+        .find_map(|a| match a {
+            NodeAction::Network(NetworkCommand::Request {
+                id,
+                request: Request::Checkpoint { offset: 0, .. },
+                ..
+            }) => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    let actions = engine.step(
+        101,
+        NodeInput::Network(NetworkEvent::Response {
+            peer,
+            id,
+            response: Response::Checkpoint { total, bytes },
+        }),
+    );
+    assert!(actions.iter().any(
+        |a| matches!(a, NodeAction::Notify(Notification::HeadChanged {
+        height: 1, slot: 1, hash: h, transactions: 0, reverted: 0
+    }) if *h == hash)
+    ));
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        NodeAction::Network(NetworkCommand::Request {
+            request: Request::Status,
+            ..
+        })
+    )));
+}
+
+#[test]
 fn checkpoint_install_recovers_before_anchor_publication() {
     use crate::chain::{Chain, ChainConfig};
     use crate::store::{Column, StoreError};
 
-    struct Interrupted(MemoryStore, bool);
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Interrupted(MemoryStore, bool, Arc<AtomicUsize>);
     impl KeyValueStore for Interrupted {
         fn get(&self, column: Column, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+            if column == Column::Snapshots {
+                self.2.fetch_add(1, Ordering::Relaxed);
+            }
             self.0.get(column, key)
         }
 
@@ -627,9 +697,10 @@ fn checkpoint_install_recovers_before_anchor_publication() {
         snapshot_interval: 1,
         block_retention: None,
     };
+    let reads = Arc::new(AtomicUsize::new(0));
     let mut target = Chain::open(
         &genesis,
-        Box::new(Interrupted(MemoryStore::new(), false)),
+        Box::new(Interrupted(MemoryStore::new(), false, reads.clone())),
         config,
     )
     .unwrap();
@@ -645,6 +716,33 @@ fn checkpoint_install_recovers_before_anchor_publication() {
         reopened.canonical_hash(1).unwrap(),
         Some(reopened.head_hash())
     );
+    let mut store = reopened.into_store();
+    store
+        .delete(Column::Canonical, &1u64.to_be_bytes())
+        .unwrap();
+    let repaired = Chain::open(&genesis, store, config).unwrap();
+    reads.store(0, Ordering::Relaxed);
+    assert_eq!(
+        repaired.canonical_hash(1).unwrap(),
+        Some(repaired.head_hash())
+    );
+    assert_eq!(
+        repaired
+            .checkpoint_chunk(pin, 0, 32, 65536)
+            .unwrap()
+            .unwrap()
+            .1,
+        bytes[..32]
+    );
+    assert_eq!(
+        repaired
+            .checkpoint_chunk(pin, 32, 65536, 65536)
+            .unwrap()
+            .unwrap()
+            .1,
+        bytes[32..]
+    );
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
 }
 
 #[test]

@@ -144,6 +144,10 @@ The block and state are concatenated in that order. Each reply carries the
 total length and the next `min(remaining, negotiated frame size - 64)` bytes.
 One request is outstanding at a time. The node retries at the current
 offset after a timeout or reconnection; partial downloads are memory-only.
+If the initial status exchange fails, an authenticated node peer becomes
+eligible after the request timeout. The source lazily caches one encoded
+bundle within its configured size limit until the anchor changes. Installation
+emits `HeadChanged` before normal block catch-up.
 
 The receiver checks the pin before decoding, then verifies the block
 signature, transaction root and state root. It flushes the block and

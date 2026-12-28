@@ -358,7 +358,8 @@ impl NodeEngine {
                 self.peers.insert(
                     peer,
                     Peer {
-                        checkpoint_retry: None,
+                        checkpoint_retry: (role == PeerRole::Node)
+                            .then(|| now_ms.saturating_add(self.config.request_timeout_ms.max(1))),
                         info,
                         head_height: 0,
                         fork_cursor: None,
@@ -478,7 +479,7 @@ impl NodeEngine {
                 }
             }
             (RequestKind::Checkpoint, Response::Checkpoint { total, bytes }) => {
-                self.on_checkpoint(peer, total, bytes);
+                self.on_checkpoint(now_ms, peer, total, bytes);
             }
             (RequestKind::Checkpoint, _) => {
                 log::warn!(

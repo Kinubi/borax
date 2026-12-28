@@ -72,7 +72,7 @@ impl NodeEngine {
         self.send_request(now_ms, peer, RequestKind::Checkpoint, request);
     }
 
-    pub(super) fn on_checkpoint(&mut self, peer: PeerId, total: u32, bytes: Vec<u8>) {
+    pub(super) fn on_checkpoint(&mut self, now_ms: u64, peer: PeerId, total: u32, bytes: Vec<u8>) {
         let limit = self.chunk_limit(peer);
         let Some(download) = &mut self.download else {
             return;
@@ -97,14 +97,24 @@ impl NodeEngine {
             return;
         }
         match self.chain.install_checkpoint(pin, &download.bytes) {
-            Ok(true) => {
+            Ok(Some(transactions)) => {
                 self.download = None;
+                if self.peers[&peer].head_height == 0 {
+                    self.send_request(now_ms, peer, RequestKind::Status, Request::Status);
+                }
+                self.notify(Notification::HeadChanged {
+                    height: self.chain.head().height,
+                    slot: self.chain.head().slot,
+                    hash: self.chain.head_hash(),
+                    transactions,
+                    reverted: 0,
+                });
                 log::info!(
                     "installed trusted checkpoint at height {}",
                     self.chain.head().height
                 );
             }
-            Ok(false) => {
+            Ok(None) => {
                 log::warn!("checkpoint verification failed");
                 *download = Download::new(pin);
             }

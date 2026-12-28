@@ -125,6 +125,7 @@ pub struct Chain {
     replaying: bool,
     bootstrap_pin: Option<Hash>,
     checkpoint_pin: Option<Hash>,
+    checkpoint_cache: core::cell::OnceCell<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Chain {
@@ -155,6 +156,7 @@ impl Chain {
             replaying: false,
             bootstrap_pin: None,
             checkpoint_pin: None,
+            checkpoint_cache: core::cell::OnceCell::new(),
         };
 
         match chain.store.get(Column::Meta, META_GENESIS)? {
@@ -174,7 +176,11 @@ impl Chain {
             chain.bootstrap_pin = Some(pin);
             chain.floor = chain.floor.max(height);
             // Finish an interrupted install after the single commit record.
-            if chain.store.get(Column::Meta, META_ANCHOR)?.is_none() {
+            let anchor = chain.store.get(Column::Meta, META_ANCHOR)?;
+            if anchor.is_none()
+                || (anchor.as_deref() == Some(hash.as_slice())
+                    && chain.canonical_hash(height)? != Some(hash))
+            {
                 chain.set_canonical(height, &hash)?;
                 chain.store.put(Column::Meta, META_ANCHOR, &hash)?;
                 chain.store.flush()?;
@@ -468,6 +474,7 @@ impl Chain {
     fn remember_checkpoint(&mut self, block: &Block, snapshot: &[u8]) -> Result<(), StoreError> {
         let encoded = postcard::to_allocvec(block).map_err(|_| StoreError::Corrupt)?;
         let pin = checkpoint_hash(&self.genesis_hash, &encoded, snapshot);
+        self.checkpoint_cache.take();
         self.checkpoint_pin = Some(pin);
         log::info!(
             "checkpoint at height {}: {}",
@@ -500,17 +507,26 @@ impl Chain {
         if self.checkpoint_pin != Some(pin) || limit == 0 || cap == 0 {
             return Ok(None);
         }
-        let hash = self
-            .canonical_hash(self.anchor_height)?
-            .ok_or(StoreError::Corrupt)?;
-        let block = self
-            .store
-            .get(Column::Blocks, &hash)?
-            .ok_or(StoreError::Corrupt)?;
-        let snapshot = self
-            .store
-            .get(Column::Snapshots, &hash)?
-            .ok_or(StoreError::Corrupt)?;
+        if self.checkpoint_cache.get().is_none() {
+            let hash = self
+                .canonical_hash(self.anchor_height)?
+                .ok_or(StoreError::Corrupt)?;
+            let block = self
+                .store
+                .get(Column::Blocks, &hash)?
+                .ok_or(StoreError::Corrupt)?;
+            let snapshot = self
+                .store
+                .get(Column::Snapshots, &hash)?
+                .ok_or(StoreError::Corrupt)?;
+            if block.len().saturating_add(snapshot.len()) > cap as usize {
+                return Ok(None);
+            }
+            self.checkpoint_cache
+                .set((block, snapshot))
+                .expect("empty checkpoint cache");
+        }
+        let (block, snapshot) = self.checkpoint_cache.get().expect("initialized above");
         let total = block.len().saturating_add(snapshot.len());
         if total > cap as usize || offset >= total {
             return Ok(None);
@@ -533,15 +549,15 @@ impl Chain {
         &mut self,
         pin: Hash,
         bytes: &[u8],
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Option<usize>, StoreError> {
         if self.head().height != 0 || checkpoint_hash(&self.genesis_hash, bytes, &[]) != pin {
-            return Ok(false);
+            return Ok(None);
         }
         let Ok((block, snapshot)) = postcard::take_from_bytes::<Block>(bytes) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Ok(state) = State::from_bytes(snapshot) else {
-            return Ok(false);
+            return Ok(None);
         };
         let height = block.header.height;
         if height == 0
@@ -550,7 +566,7 @@ impl Chain {
             || block.header.body_root != borax_core::models::block::body_root(&block.transactions)
             || block.header.state_root != state.state_root()
         {
-            return Ok(false);
+            return Ok(None);
         }
         let hash = block.hash();
         let record =
@@ -578,7 +594,7 @@ impl Chain {
         self.floor = height;
         self.bootstrap_pin = Some(pin);
         self.checkpoint_pin = Some(pin);
-        Ok(true)
+        Ok(Some(block.transactions.len()))
     }
 
     fn prune_history(&mut self) -> Result<(), StoreError> {
