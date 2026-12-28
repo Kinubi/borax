@@ -154,6 +154,8 @@ pub async fn run<P: Platform>(
                 }
                 Wake::Local(Some(LocalCommand::GetStats(reply_tx))) => {
                     let _ = reply_tx.try_send(engine.stats(platform.now_ms()));
+                    // The command may have won the poll against a due slot timer.
+                    break NodeInput::Tick;
                 }
                 Wake::Local(Some(LocalCommand::Shutdown)) => return Ok(()),
                 Wake::Local(None) => local_open = false,

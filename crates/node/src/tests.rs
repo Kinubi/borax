@@ -443,6 +443,64 @@ fn stats_count_submission_outcomes_and_local_imports_once() {
 }
 
 #[test]
+fn stats_at_slot_boundary_do_not_skip_production() {
+    use crate::runner::{LocalCommand, NodeChannels, Platform, run};
+    use core::cell::Cell;
+    use core::task::{Context, Waker};
+
+    struct Clock(Cell<u64>);
+    impl Platform for &Clock {
+        fn now_ms(&self) -> u64 {
+            self.0.get()
+        }
+
+        async fn sleep_ms(&self, duration_ms: u64) {
+            let deadline = self.now_ms() + duration_ms;
+            core::future::poll_fn(|_| {
+                if self.now_ms() >= deadline {
+                    core::task::Poll::Ready(())
+                } else {
+                    core::task::Poll::Pending
+                }
+            })
+            .await
+        }
+    }
+
+    let genesis = Genesis::development();
+    let clock = Clock(Cell::new(genesis.params.slot_start_ms(0)));
+    let engine = NodeEngine::new(
+        &genesis,
+        Box::new(MemoryStore::new()),
+        Box::new(dev_validator()),
+        producing(),
+    )
+    .unwrap();
+    let (_events, network_events) = async_channel::unbounded();
+    let (network_commands, _commands) = async_channel::unbounded();
+    let (local, local_commands) = async_channel::unbounded();
+    let (notify, notifications) = async_channel::unbounded();
+    let channels = NodeChannels {
+        network_events,
+        network_commands,
+        local_commands,
+        notifications: Some(notify),
+    };
+    let mut runner = core::pin::pin!(run(engine, &clock, channels));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(runner.as_mut().poll(&mut cx).is_pending());
+    clock.0.set(genesis.params.slot_start_ms(1));
+    let (reply, stats) = async_channel::bounded(1);
+    local.try_send(LocalCommand::GetStats(reply)).unwrap();
+    assert!(runner.as_mut().poll(&mut cx).is_pending());
+    assert!(stats.try_recv().is_ok());
+    assert!(
+        core::iter::from_fn(|| notifications.try_recv().ok())
+            .any(|n| matches!(n, Notification::BlockProduced { height: 1, .. }))
+    );
+}
+
+#[test]
 fn validator_produces_and_follower_follows() {
     let mut sim = Sim::new(Genesis::development());
     let validator = sim.add(dev_validator(), producing());
@@ -453,6 +511,10 @@ fn validator_produces_and_follower_follows() {
 
     assert_eq!(sim.height(validator), 5);
     assert_eq!(sim.height(follower), 5);
+    assert_eq!(
+        sim.nodes[follower].engine.stats(sim.now_ms).sync_target,
+        Some(5)
+    );
     assert_eq!(sim.head(validator), sim.head(follower));
     assert!(
         sim.nodes[validator]

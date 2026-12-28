@@ -682,6 +682,11 @@ impl NodeEngine {
             return;
         }
         match self.receive_block(now_ms, Some(peer), block) {
+            BlockOutcome::Imported | BlockOutcome::Known => {
+                if let Some(entry) = self.peers.get_mut(&peer) {
+                    entry.head_height = entry.head_height.max(height);
+                }
+            }
             BlockOutcome::UnknownParent => {
                 let head_height = self.chain.head().height;
                 let finalized_height = self.chain.finalized().height;
