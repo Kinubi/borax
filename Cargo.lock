@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "borax-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "p256",
  "postcard",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "borax-network"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "borax-core",
@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "borax-node"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "borax-core",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "borax-runtime"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "borax-wallet"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",

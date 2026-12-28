@@ -389,7 +389,7 @@ upgrade them, and start them together.
 
 ## What this is not ready for
 
-Borax 0.1 is suitable for learning, experiments and private test
+Borax 0.3 is suitable for learning, experiments and private test
 networks. It has not been audited. In particular:
 
 - **Finality is a depth rule, not a vote.** Two parts of a network that

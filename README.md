@@ -76,7 +76,10 @@ nodes, wallets and embedded boards join.
 
 ## Status
 
-Version 0.1. The code is tested, including multi-node tests over real
+Version 0.3 adds optional [trusted checkpoint bootstrap](docs/deployment.md#joining-from-a-trusted-checkpoint)
+for fresh nodes joining from pruned peers. Genesis replay remains the default.
+
+The code is tested, including multi-node tests over real
 sockets, but it has not been audited and the consensus design has known
 limits that are listed in the architecture document. It is suitable for
 learning, experiments and private test networks. Do not use it to hold

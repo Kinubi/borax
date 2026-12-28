@@ -1,7 +1,7 @@
 [package]
 name = "borax-wallet"
 description = "A command-line wallet for Borax chains."
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
 
