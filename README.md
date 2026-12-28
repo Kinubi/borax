@@ -73,6 +73,7 @@ detail, including what the design does not attempt.
 [docs/deployment.md](docs/deployment.md) explains how to set up a network
 of your own: creating the chain, running validators, and letting other
 nodes, wallets and embedded boards join.
+The [roadmap](ROADMAP.md) lists release goals and how to verify them.
 
 ## Status
 
