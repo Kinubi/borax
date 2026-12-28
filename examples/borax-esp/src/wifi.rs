@@ -89,14 +89,6 @@ fn report_network() {
         Ok(mut addresses) => log::info!("pool.ntp.org resolves to {:?}", addresses.next()),
         Err(error) => log::warn!("pool.ntp.org does not resolve: {error}"),
     }
-    // SAFETY: reading heap statistics has no preconditions.
-    let (internal, external) = unsafe {
-        (
-            esp_idf_svc::sys::heap_caps_get_free_size(esp_idf_svc::sys::MALLOC_CAP_INTERNAL),
-            esp_idf_svc::sys::heap_caps_get_free_size(esp_idf_svc::sys::MALLOC_CAP_SPIRAM),
-        )
-    };
-    log::info!("free memory: {internal} bytes internal, {external} bytes external");
 }
 
 /// Sends one SNTP request over an ordinary UDP socket and returns the
