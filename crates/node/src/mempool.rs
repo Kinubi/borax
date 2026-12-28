@@ -101,16 +101,10 @@ impl Mempool {
         Ok(id)
     }
 
-    /// Transactions in the order a block should try them: highest fee first,
-    /// but never a sender's later transaction before an earlier one.
-    pub fn candidates(&self) -> Vec<Transaction> {
-        self.select(|_| true)
-    }
-
     /// `max_block_bytes` excludes the network frame overhead.
-    pub(crate) fn candidates_for_frame(&self, max_block_bytes: usize) -> Vec<Transaction> {
+    pub(crate) fn transaction_budget(&self, max_block_bytes: usize) -> usize {
         let Some(tx) = self.transactions.values().next() else {
-            return Vec::new();
+            return 0;
         };
         // Use existing fixed-width key and signature values for sizing only.
         // Height and slot are postcard varints, so reserve their worst case.
@@ -127,25 +121,19 @@ impl Mempool {
             transactions: Vec::new(),
         };
         use borax_network::framing::encoded_len;
-        let mut remaining = max_block_bytes.saturating_sub(encoded_len(&empty));
-        let mut count = 0usize;
-        self.select(|tx| {
-            // The empty block already includes a one-byte vector length.
-            let next = count + 1;
-            let grows =
-                next.is_power_of_two() && next.trailing_zeros().is_multiple_of(7) && next > 1;
-            let Some(left) =
-                remaining.checked_sub(encoded_len(tx).saturating_add(usize::from(grows)))
-            else {
-                return false;
-            };
-            remaining = left;
-            count = next;
-            true
-        })
+        max_block_bytes.saturating_sub(encoded_len(&empty))
     }
 
-    fn select(&self, mut fits: impl FnMut(&Transaction) -> bool) -> Vec<Transaction> {
+    pub(crate) fn transaction_cost(tx: &Transaction, count: usize) -> usize {
+        // The empty block already includes a one-byte vector length.
+        let next = count + 1;
+        let grows = next.is_power_of_two() && next.trailing_zeros().is_multiple_of(7) && next > 1;
+        borax_network::framing::encoded_len(tx).saturating_add(usize::from(grows))
+    }
+
+    /// Transactions in the order a block should try them: highest fee first,
+    /// but never a sender's later transaction before an earlier one.
+    pub fn candidates(&self) -> Vec<Transaction> {
         let mut queues: BTreeMap<PublicKeyBytes, Vec<&Transaction>> = BTreeMap::new();
         for ((sender, _), transaction) in &self.transactions {
             queues.entry(*sender).or_default().push(transaction);
@@ -166,12 +154,7 @@ impl Mempool {
                 break;
             };
             if let Some(transaction) = queues.get_mut(&sender).and_then(Vec::pop) {
-                if fits(transaction) {
-                    ordered.push(transaction.clone());
-                } else {
-                    // Later nonces cannot execute without this transaction.
-                    queues.remove(&sender);
-                }
+                ordered.push(transaction.clone());
             }
         }
         ordered
@@ -258,7 +241,8 @@ mod tests {
 
     #[test]
     fn frame_skips_large_sender_without_blocking_smaller_transactions() {
-        let (params, mut state, sender) = setup();
+        let (mut params, mut state, sender) = setup();
+        params.min_stake = 1;
         let other = funded(&mut state, 1);
         let stake = |who: &SoftwareIdentity, sequence, fee| {
             Transaction::sign(
@@ -286,9 +270,26 @@ mod tests {
         block.signature = Some(small.signature);
         block.transactions.push(small.clone());
         let limit = postcard::to_allocvec(&block).unwrap().len();
-        assert_eq!(pool.candidates_for_frame(limit), [small]);
-        assert!(pool.candidates_for_frame(limit - 1).is_empty());
-        assert_eq!(pool.candidates_for_frame(usize::MAX), pool.candidates());
+        let build = |pool: &Mempool, budget| {
+            borax_core::chain::build_block_with_budget(
+                &params,
+                &Genesis::development().block().header,
+                &state,
+                1,
+                pool.candidates(),
+                &sender,
+                (pool.transaction_budget(budget), Mempool::transaction_cost),
+            )
+            .unwrap()
+            .block
+            .transactions
+        };
+        assert_eq!(build(&pool, limit), core::slice::from_ref(&small));
+        assert!(build(&pool, limit - 1).is_empty());
+        assert_eq!(build(&pool, usize::MAX), pool.candidates());
+        // The higher-fee stake now fits but cannot execute without nonce zero.
+        pool.transactions.remove(&(sender.public_key_bytes(), 0));
+        assert_eq!(build(&pool, limit), [small]);
     }
 
     #[test]

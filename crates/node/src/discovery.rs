@@ -83,10 +83,7 @@ impl AddressBook {
             return Ok(());
         };
         let mut remaining = bytes.as_slice();
-        for _ in 0..self.capacity {
-            if remaining.is_empty() {
-                break;
-            }
+        while self.entries.len() < self.capacity && !remaining.is_empty() {
             let Ok(((source, record), rest)) =
                 postcard::take_from_bytes::<(PeerId, PeerRecord)>(remaining)
             else {
@@ -378,6 +375,21 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn rejected_records_do_not_consume_restore_capacity() {
+        let mut chain = test_chain();
+        let mut bytes = Vec::new();
+        for (source, seed) in [(2, 3), (2, 4), (5, 5)] {
+            bytes.extend(postcard::to_allocvec(&(peer(source), record(seed, 1))).unwrap());
+        }
+        chain.save_peer_cache(&bytes).unwrap();
+        let mut restored = book(2);
+        restored.restore(&chain).unwrap();
+        assert!(restored.contains(&peer(3)));
+        assert!(!restored.contains(&peer(4)));
+        assert!(restored.contains(&peer(5)));
     }
 
     #[test]

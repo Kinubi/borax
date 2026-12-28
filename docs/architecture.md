@@ -177,7 +177,8 @@ counts this design targets, announcing to everyone is the simpler choice.
 The node budgets transactions against its own frame size, reserving 64
 bytes for protocol overhead and space for the signed header. If a transaction
 does not fit, later nonces from that sender wait too. Other senders can
-still fill the block. This is local policy, not a new consensus rule.
+still fill the block. Only transactions successfully applied to the staged
+state consume the budget. This is local policy, not a new consensus rule.
 
 On a tick in a new slot, a node with `produce_blocks` set asks core to
 build a block. If the node's identity is not the slot's proposer this
@@ -287,7 +288,9 @@ scores and bans are not persisted.
 The default aggregate connection limit is 64 (8 for embedded nodes).
 Each transport also counts pending handshakes toward its own limit.
 An identity exceeding 512 requests in a fixed one-second window is
-disconnected. The default ban lasts 60 seconds, including for invalid
+disconnected. Windows follow the identity across reconnects. At most twice
+the connection limit can have active windows; new identities are refused
+when that table is full. The default ban lasts 60 seconds, including for invalid
 blocks and incompatible chains. The ban list holds at most as many entries
 as the connection limit and evicts the earliest expiry first.
 

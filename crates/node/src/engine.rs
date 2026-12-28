@@ -13,7 +13,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::ops::Bound;
 
-use borax_core::chain::build_block;
+use borax_core::chain::build_block_with_budget;
 use borax_core::crypto::{
     Hash, Identity, PeerId, PublicKeyBytes, VerifyingKey, verifying_key_to_bytes,
 };
@@ -116,9 +116,12 @@ pub enum DropReason {
     WrongGenesis,
 }
 
-struct Peer {
+struct RequestWindow {
     window_start: u64,
     requests_received: u32,
+}
+
+struct Peer {
     score: i8,
     retry_at: u64,
     checkpoint_retry: Option<u64>,
@@ -164,6 +167,7 @@ pub struct NodeEngine {
     identity: Box<dyn Identity + Send>,
     peers: BTreeMap<PeerId, Peer>,
     banned_until: BTreeMap<PeerId, u64>,
+    windows: BTreeMap<PeerId, RequestWindow>,
     requests: BTreeMap<u64, PendingRequest>,
     next_request_id: u64,
     /// First signed header seen per validator and slot, for spotting a
@@ -224,6 +228,7 @@ impl NodeEngine {
             mempool: Mempool::new(config.mempool_capacity),
             book,
             banned_until: BTreeMap::new(),
+            windows: BTreeMap::new(),
             next_discovery_ms: 0,
             last_asked: None,
             config,
@@ -403,8 +408,6 @@ impl NodeEngine {
                 self.peers.insert(
                     peer,
                     Peer {
-                        window_start: now_ms,
-                        requests_received: 0,
                         score: 0,
                         retry_at: 0,
                         checkpoint_retry: (role == PeerRole::Node)
@@ -431,11 +434,21 @@ impl NodeEngine {
                 self.forget_peer(peer);
             }
             NetworkEvent::Request { peer, id, request } => {
-                if let Some(entry) = self.peers.get_mut(&peer) {
-                    if now_ms.saturating_sub(entry.window_start) >= 1_000 {
-                        entry.window_start = now_ms;
-                        entry.requests_received = 0;
+                if self.peers.contains_key(&peer) {
+                    self.windows
+                        .retain(|_, window| now_ms.saturating_sub(window.window_start) < 1000);
+                    // Do not evict a live window to admit a new identity.
+                    if self.windows.len() >= self.config.max_connections.saturating_mul(2)
+                        && !self.windows.contains_key(&peer)
+                    {
+                        self.actions
+                            .push(NodeAction::Network(NetworkCommand::Disconnect { peer }));
+                        return;
                     }
+                    let entry = self.windows.entry(peer).or_insert(RequestWindow {
+                        window_start: now_ms,
+                        requests_received: 0,
+                    });
                     if entry.requests_received >= self.config.requests_per_second {
                         self.drop_peer(now_ms, peer, DropReason::RateLimited);
                         return;
@@ -874,13 +887,17 @@ impl NodeEngine {
         self.last_attempt = Some(attempt);
 
         let budget = (self.config.max_frame_len as usize).saturating_sub(FRAME_OVERHEAD);
-        let built = match build_block(
+        let built = match build_block_with_budget(
             self.chain.params(),
             self.chain.head(),
             self.chain.head_state(),
             slot,
-            self.mempool.candidates_for_frame(budget),
+            self.mempool.candidates(),
             self.identity.as_ref(),
+            (
+                self.mempool.transaction_budget(budget),
+                Mempool::transaction_cost,
+            ),
         ) {
             Ok(built) => built,
             // Most of the time it is simply someone else's slot.

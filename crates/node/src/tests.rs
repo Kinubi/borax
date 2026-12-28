@@ -1344,6 +1344,11 @@ fn request_windows_reset_and_temporary_bans_expire() {
     ));
     engine.step(0, ask());
     engine.step(1000, ask());
+    engine.step(
+        1000,
+        NodeInput::Network(NetworkEvent::PeerDisconnected { peer }),
+    );
+    engine.step(1000, connect(first.clone()));
     assert_eq!(engine.peer_count(), 1);
     engine.step(1001, ask());
     assert_eq!(engine.peer_count(), 0);
