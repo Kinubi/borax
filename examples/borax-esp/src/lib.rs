@@ -16,6 +16,7 @@
 
 pub mod config;
 pub mod crypto;
+pub mod diagnostics;
 pub mod dns;
 pub mod identity;
 pub mod platform;
@@ -45,10 +46,10 @@ use iroh::dns::DnsResolver;
 use iroh::endpoint::presets;
 
 use crate::config::Config;
+use crate::diagnostics::HeapStats;
 use crate::identity::DeviceIdentity;
 use crate::platform::EspPlatform;
 use crate::store::NvsStore;
-
 /// The node and the network stack run on one thread with this much stack.
 /// Block validation and the QUIC handshake are the deep call chains.
 const NODE_STACK_SIZE: usize = 96 * 1024;
