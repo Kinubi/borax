@@ -46,8 +46,12 @@ impl NvsStore {
             return Ok(None);
         };
         let mut buffer = vec![0u8; len];
-        let read = self.nvs.get_blob(name, &mut buffer).map_err(failed)?;
-        Ok(read.map(<[u8]>::to_vec))
+        let Some(read) = self.nvs.get_blob(name, &mut buffer).map_err(failed)? else {
+            return Ok(None);
+        };
+        let len = read.len();
+        buffer.truncate(len);
+        Ok(Some(buffer))
     }
 }
 
@@ -77,11 +81,15 @@ impl KeyValueStore for NvsStore {
 
     fn put(&mut self, column: Column, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
         let name = Self::nvs_key(column, key);
-        if let Some(existing) = self.read(&name)?
-            && split(&existing)?.0 != key
-        {
-            log::error!("NVS key collision in column {}", column.name());
-            return Err(StoreError::Backend);
+        if let Some(existing) = self.read(&name)? {
+            let (stored_key, stored_value) = split(&existing)?;
+            if stored_key != key {
+                log::error!("NVS key collision in column {}", column.name());
+                return Err(StoreError::Backend);
+            }
+            if stored_value == value {
+                return Ok(());
+            }
         }
 
         let key_len = u8::try_from(key.len()).map_err(|_| StoreError::Backend)?;

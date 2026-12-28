@@ -93,7 +93,12 @@ toolchain, so cargo commands must be run from here, or through the
 
 **The clock matters.** Slots are derived from wall-clock time. The device
 waits for SNTP before starting the node and cannot run without a time
-server.
+server. Wi-Fi retries back off from one second to one minute. Startup retries
+time queries until the clock is set. Once running, the device checks the link
+every five seconds and restarts SNTP after reconnecting or two hours without
+a successful update. A changed DHCP address restarts the node from NVS to
+advertise the new address; pending in-memory transactions are lost on restart.
+Unchanged chain records are not rewritten to flash.
 
 **Storage is small and bounded.** The node keeps the last 256 blocks and a
 state snapshot (`NodeConfig::embedded()`), in a 1 MiB NVS partition defined

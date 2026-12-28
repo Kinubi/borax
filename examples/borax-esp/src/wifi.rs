@@ -11,7 +11,9 @@ use esp_idf_svc::wifi::{AsyncWifi, EspWifi};
 
 use crate::Error;
 
-/// Joins the configured network and waits for an address.
+type Station = AsyncWifi<EspWifi<'static>>;
+
+/// Configures and starts the station before clock synchronisation joins Wi-Fi.
 pub async fn connect(
     modem: Modem<'static>,
     sys_loop: EspSystemEventLoop,
@@ -40,12 +42,64 @@ pub async fn connect(
     .map_err(Error::Esp)?;
 
     wifi.start().await.map_err(Error::Esp)?;
-    wifi.connect().await.map_err(Error::Esp)?;
-    wifi.wait_netif_up().await.map_err(Error::Esp)?;
-
-    let ip = wifi.wifi().sta_netif().get_ip_info().map_err(Error::Esp)?;
-    log::info!("wifi connected, address {}", ip.ip);
     Ok(wifi)
+}
+
+async fn ensure_online(wifi: &mut Station) -> std::net::Ipv4Addr {
+    let mut delay = 1;
+    loop {
+        let attempt = async {
+            if !wifi.is_connected()? {
+                wifi.connect().await?;
+            }
+            if !wifi.is_up()? {
+                wifi.wait_netif_up().await?;
+            }
+            wifi.wifi().sta_netif().get_ip_info()
+        };
+        match attempt.await {
+            Ok(info) => return info.ip,
+            Err(error) => log::warn!("Wi-Fi unavailable: {error}; retrying in {delay}s"),
+        }
+        Timer::after(Duration::from_secs(delay)).await;
+        delay = (delay * 2).min(60);
+    }
+}
+
+/// Rejoin after link loss and signal when the advertised address needs rebuilding.
+pub async fn monitor(
+    wifi: &mut Station,
+    mut sntp: EspSntp<'static>,
+    address: std::net::Ipv4Addr,
+) -> Result<(), Error> {
+    use std::time::{Duration, Instant};
+
+    let mut last_sync_or_restart = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let online = wifi.is_up().unwrap_or_else(|error| {
+            log::warn!("cannot read Wi-Fi status: {error}");
+            false
+        });
+        if !online {
+            log::warn!("Wi-Fi lost; reconnecting");
+        }
+        let current = ensure_online(wifi).await;
+        if current != address {
+            log::warn!("address changed to {current}; restarting node");
+            return Ok(());
+        }
+        if sntp.get_sync_status() == SyncStatus::Completed {
+            last_sync_or_restart = Instant::now();
+        }
+        // ESP-IDF polls hourly. Restart after two missed updates or a reconnect.
+        if !online || last_sync_or_restart.elapsed() >= Duration::from_secs(7200) {
+            log::warn!("restarting clock synchronisation");
+            drop(sntp);
+            sntp = EspSntp::new_default().map_err(Error::Esp)?;
+            last_sync_or_restart = Instant::now();
+        }
+    }
 }
 
 /// Sets the system clock from the network.
@@ -53,41 +107,35 @@ pub async fn connect(
 /// The node cannot run without this: slots are derived from wall-clock
 /// time, and a microcontroller starts at 1970. Returns the SNTP service,
 /// which must be kept alive to keep the clock disciplined.
-pub async fn sync_clock() -> Result<EspSntp<'static>, Error> {
-    report_network();
+pub async fn sync_clock(
+    wifi: &mut Station,
+) -> Result<(std::net::Ipv4Addr, EspSntp<'static>), Error> {
+    let mut address = ensure_online(wifi).await;
+    log::info!("wifi connected, address {address}");
     let sntp = EspSntp::new_default().map_err(Error::Esp)?;
-    for tick in 0..600 {
+    let mut tick = 0;
+    loop {
         if sntp.get_sync_status() == SyncStatus::Completed {
             log::info!("clock set from the network");
-            return Ok(sntp);
+            return Ok((ensure_online(wifi).await, sntp));
         }
-        if tick % 100 == 99 {
+        tick += 1;
+        if tick == 100 {
+            tick = 0;
             log::warn!("still waiting for the time server");
-            report_network();
+            address = ensure_online(wifi).await;
             // The system service has had ten seconds. Ask directly, which
             // also shows whether plain UDP sockets work at all.
             match query_time_server() {
                 Ok(seconds) => {
                     set_clock(seconds)?;
                     log::info!("clock set by a direct query, {seconds} s since 1970");
-                    return Ok(sntp);
+                    return Ok((address, sntp));
                 }
                 Err(error) => log::warn!("direct time query failed: {error}"),
             }
         }
         Timer::after(Duration::from_millis(100)).await;
-    }
-    Err(Error::Config("no answer from the time server"))
-}
-
-/// Logs whether names resolve and how much memory is free, which is what
-/// to look at first when the clock or the network does not come up.
-fn report_network() {
-    use std::net::ToSocketAddrs;
-
-    match ("pool.ntp.org", 123).to_socket_addrs() {
-        Ok(mut addresses) => log::info!("pool.ntp.org resolves to {:?}", addresses.next()),
-        Err(error) => log::warn!("pool.ntp.org does not resolve: {error}"),
     }
 }
 
