@@ -49,6 +49,8 @@ pub enum Request {
     SubmitTransaction(Transaction),
     /// Ask for the addresses of nodes the peer knows, its own included.
     Peers,
+    /// Read a slice of a finalized checkpoint, starting at a byte offset.
+    Checkpoint { pin: Hash, offset: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +69,11 @@ pub enum Response {
     /// [`MAX_RECORDS_PER_RESPONSE`](crate::discovery::MAX_RECORDS_PER_RESPONSE)
     /// records. The receiver verifies each one.
     Peers(Vec<PeerRecord>),
+    /// The request id identifies the offset. `total` includes the block and state.
+    Checkpoint {
+        total: u32,
+        bytes: Vec<u8>,
+    },
 }
 
 /// A node's view of the chain.

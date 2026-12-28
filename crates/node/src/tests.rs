@@ -416,6 +416,336 @@ fn late_joiner_syncs_in_pages() {
 }
 
 #[test]
+fn pinned_joiner_syncs_from_pruned_peer_and_restarts() {
+    let mut genesis = Genesis::development();
+    genesis.params.finality_depth = 4;
+    let mut sim = Sim::new(genesis);
+    let source = sim.add(
+        dev_validator(),
+        NodeConfig {
+            block_retention: Some(5),
+            ..producing()
+        },
+    );
+    sim.slots(1..=17);
+    let chain = sim.nodes[source].engine.chain();
+    assert_eq!(chain.earliest_height(), 12);
+    let pin = chain.checkpoint_pin().unwrap();
+    let config = NodeConfig {
+        trusted_checkpoint: Some(pin),
+        max_frame_len: 320,
+        max_blocks_per_response: 1,
+        ..NodeConfig::default()
+    };
+    let joiner = sim.add(identity(3), config.clone());
+    sim.connect(source, joiner);
+    assert_eq!(sim.head(joiner), sim.head(source));
+    assert_eq!(sim.nodes[joiner].engine.chain().earliest_height(), 12);
+    assert_eq!(
+        sim.nodes[joiner].engine.chain().head_state().state_root(),
+        sim.nodes[source].engine.chain().head().state_root
+    );
+    sim.slots(18..=23);
+    sim.disconnect(source, joiner);
+    let store = sim.nodes.remove(joiner).engine.into_store();
+    let restarted = sim.add_with_store(identity(3), config, store);
+    assert_eq!(sim.head(restarted), sim.head(source));
+    let store = sim.nodes.remove(restarted).engine.into_store();
+    assert!(matches!(
+        NodeEngine::new(
+            &sim.genesis,
+            store,
+            Box::new(identity(3)),
+            NodeConfig {
+                trusted_checkpoint: Some([0; 32]),
+                ..NodeConfig::default()
+            }
+        ),
+        Err(crate::chain::ChainError::CheckpointMismatch)
+    ));
+}
+
+#[test]
+fn unavailable_pin_never_falls_back_to_announcements_or_production() {
+    let mut sim = Sim::new(Genesis::development());
+    let source = sim.add(dev_validator(), producing());
+    let joiner = sim.add(
+        identity(3),
+        NodeConfig {
+            trusted_checkpoint: Some([1; 32]),
+            ..NodeConfig::default()
+        },
+    );
+    sim.connect(source, joiner);
+    sim.slots(1..=3);
+    assert_eq!(sim.height(joiner), 0);
+    let mut isolated = Sim::new(Genesis::development());
+    let validator = isolated.add(
+        dev_validator(),
+        NodeConfig {
+            trusted_checkpoint: Some([1; 32]),
+            ..producing()
+        },
+    );
+    isolated.slot(1);
+    assert_eq!(isolated.height(validator), 0);
+}
+
+#[test]
+fn checkpoint_rejects_corruption_and_wrong_genesis_before_install() {
+    use crate::chain::{Chain, ChainConfig};
+    let mut genesis = Genesis::development();
+    genesis.params.finality_depth = 1;
+    let mut sim = Sim::new(genesis.clone());
+    let source = sim.add(dev_validator(), producing());
+    sim.slots(1..=2);
+    let chain = sim.nodes[source].engine.chain();
+    let pin = chain.checkpoint_pin().unwrap();
+    let (total, mut bytes) = chain
+        .checkpoint_chunk(pin, 0, 65536, 65536)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes.len(), total as usize);
+    let open = |g: &Genesis| {
+        Chain::open(
+            g,
+            Box::new(MemoryStore::new()),
+            ChainConfig {
+                snapshot_interval: 1,
+                block_retention: None,
+            },
+        )
+        .unwrap()
+    };
+    let mut target = open(&genesis);
+    genesis.params.chain_id += 1;
+    assert_eq!(
+        open(&genesis).install_checkpoint(pin, &bytes).unwrap(),
+        None
+    );
+    *bytes.last_mut().unwrap() ^= 1;
+    assert_eq!(target.install_checkpoint(pin, &bytes).unwrap(), None);
+    assert_eq!(target.head().height, 0);
+    assert_eq!(target.canonical_hash(1).unwrap(), None);
+}
+
+#[test]
+fn checkpoint_resumes_at_the_same_offset_after_timeout_and_bounds_total() {
+    let mut sim = Sim::new(Genesis::development());
+    let source = sim.add(dev_validator(), producing());
+    let peer = sim.nodes[source].peer;
+    let info = sim.info(source, PeerRole::Node);
+    let status = sim.nodes[source].engine.status();
+    let joiner = sim.add(
+        identity(3),
+        NodeConfig {
+            trusted_checkpoint: Some([7; 32]),
+            max_frame_len: 320,
+            max_checkpoint_bytes: 512,
+            request_timeout_ms: 100,
+            discovery_interval_ms: None,
+            ..NodeConfig::default()
+        },
+    );
+    let engine = &mut sim.nodes[joiner].engine;
+    let request = |actions: Vec<NodeAction>| {
+        actions
+            .into_iter()
+            .find_map(|a| match a {
+                NodeAction::Network(NetworkCommand::Request { id, request, .. }) => {
+                    Some((id, request))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let reply = |id, response| NodeInput::Network(NetworkEvent::Response { peer, id, response });
+    let (id, _) = request(engine.step(0, NodeInput::Network(NetworkEvent::PeerConnected { info })));
+    let (id, _) = request(engine.step(0, reply(id, Response::Status(status))));
+    let (_, chunk) = request(engine.step(
+        0,
+        reply(
+            id,
+            Response::Checkpoint {
+                total: 512,
+                bytes: vec![0; 256],
+            },
+        ),
+    ));
+    assert!(matches!(chunk, Request::Checkpoint { offset: 256, .. }));
+    let (id, retry) = request(engine.step(100, NodeInput::Tick));
+    assert_eq!(retry, chunk);
+    let actions = engine.step(
+        100,
+        reply(
+            id,
+            Response::Checkpoint {
+                total: u32::MAX,
+                bytes: vec![0; 256],
+            },
+        ),
+    );
+    assert!(actions.is_empty());
+    assert_eq!(engine.next_wake_ms(100), Some(200));
+    let (_, restarted) = request(engine.step(200, NodeInput::Tick));
+    assert!(matches!(restarted, Request::Checkpoint { offset: 0, .. }));
+}
+
+#[test]
+fn checkpoint_survives_lost_status_and_reports_installed_head() {
+    let mut genesis = Genesis::development();
+    genesis.params.finality_depth = 1;
+    let mut sim = Sim::new(genesis);
+    let source = sim.add(dev_validator(), producing());
+    sim.slots(1..=2);
+    let info = sim.info(source, PeerRole::Node);
+    let peer = info.peer;
+    let chain = sim.nodes[source].engine.chain();
+    let pin = chain.checkpoint_pin().unwrap();
+    let hash = chain.finalized().hash();
+    let (total, bytes) = chain
+        .checkpoint_chunk(pin, 0, 65536, 65536)
+        .unwrap()
+        .unwrap();
+    let joiner = sim.add(
+        identity(3),
+        NodeConfig {
+            trusted_checkpoint: Some(pin),
+            request_timeout_ms: 100,
+            discovery_interval_ms: None,
+            ..NodeConfig::default()
+        },
+    );
+    let engine = &mut sim.nodes[joiner].engine;
+    engine.step(0, NodeInput::Network(NetworkEvent::PeerConnected { info }));
+    let id = engine
+        .step(100, NodeInput::Tick)
+        .into_iter()
+        .find_map(|a| match a {
+            NodeAction::Network(NetworkCommand::Request {
+                id,
+                request: Request::Checkpoint { offset: 0, .. },
+                ..
+            }) => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    let actions = engine.step(
+        101,
+        NodeInput::Network(NetworkEvent::Response {
+            peer,
+            id,
+            response: Response::Checkpoint { total, bytes },
+        }),
+    );
+    assert!(actions.iter().any(
+        |a| matches!(a, NodeAction::Notify(Notification::HeadChanged {
+        height: 1, slot: 1, hash: h, transactions: 0, reverted: 0
+    }) if *h == hash)
+    ));
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        NodeAction::Network(NetworkCommand::Request {
+            request: Request::Status,
+            ..
+        })
+    )));
+}
+
+#[test]
+fn checkpoint_install_recovers_before_anchor_publication() {
+    use crate::chain::{Chain, ChainConfig};
+    use crate::store::{Column, StoreError};
+
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Interrupted(MemoryStore, bool, Arc<AtomicUsize>);
+    impl KeyValueStore for Interrupted {
+        fn get(&self, column: Column, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+            if column == Column::Snapshots {
+                self.2.fetch_add(1, Ordering::Relaxed);
+            }
+            self.0.get(column, key)
+        }
+
+        fn put(&mut self, column: Column, key: &[u8], bytes: &[u8]) -> Result<(), StoreError> {
+            if !self.1 && column == Column::Canonical && key == 1u64.to_be_bytes() {
+                self.1 = true;
+                return Err(StoreError::Backend);
+            }
+            self.0.put(column, key, bytes)
+        }
+
+        fn delete(&mut self, column: Column, key: &[u8]) -> Result<(), StoreError> {
+            self.0.delete(column, key)
+        }
+    }
+
+    let mut genesis = Genesis::development();
+    genesis.params.finality_depth = 1;
+    let mut sim = Sim::new(genesis.clone());
+    let source = sim.add(dev_validator(), producing());
+    sim.slots(1..=2);
+    let chain = sim.nodes[source].engine.chain();
+    let pin = chain.checkpoint_pin().unwrap();
+    let (_, bytes) = chain
+        .checkpoint_chunk(pin, 0, 65536, 65536)
+        .unwrap()
+        .unwrap();
+    let config = ChainConfig {
+        snapshot_interval: 1,
+        block_retention: None,
+    };
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut target = Chain::open(
+        &genesis,
+        Box::new(Interrupted(MemoryStore::new(), false, reads.clone())),
+        config,
+    )
+    .unwrap();
+    assert_eq!(
+        target.install_checkpoint(pin, &bytes),
+        Err(StoreError::Backend)
+    );
+    assert_eq!(target.head().height, 0);
+    let reopened = Chain::open(&genesis, target.into_store(), config).unwrap();
+    assert_eq!(reopened.head_hash(), chain.finalized().hash());
+    assert_eq!(reopened.checkpoint_pin(), Some(pin));
+    assert_eq!(
+        reopened.canonical_hash(1).unwrap(),
+        Some(reopened.head_hash())
+    );
+    let mut store = reopened.into_store();
+    store
+        .delete(Column::Canonical, &1u64.to_be_bytes())
+        .unwrap();
+    let repaired = Chain::open(&genesis, store, config).unwrap();
+    reads.store(0, Ordering::Relaxed);
+    assert_eq!(
+        repaired.canonical_hash(1).unwrap(),
+        Some(repaired.head_hash())
+    );
+    assert_eq!(
+        repaired
+            .checkpoint_chunk(pin, 0, 32, 65536)
+            .unwrap()
+            .unwrap()
+            .1,
+        bytes[..32]
+    );
+    assert_eq!(
+        repaired
+            .checkpoint_chunk(pin, 32, 65536, 65536)
+            .unwrap()
+            .unwrap()
+            .1,
+        bytes[32..]
+    );
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn blocks_relay_across_a_middle_node() {
     // validator -- relay -- edge: the edge never talks to the validator.
     let mut sim = Sim::new(Genesis::development());

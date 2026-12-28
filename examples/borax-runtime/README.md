@@ -59,11 +59,16 @@ borax-runtime run      [--data-dir DIR] (--genesis FILE | --dev) [--validator]
                     [--advertise ADDR]... [--no-discovery]
                     [--iroh] [--iroh-peer ID[@HOST:PORT]]... [--iroh-port N] [--iroh-advertise HOST:PORT]...
                     [--iroh-direct]
-                    [--block-retention N]
+                    [--block-retention N] [--trusted-checkpoint PIN]
 borax-runtime address  [--data-dir DIR]
 ```
 
 Set `RUST_LOG=debug` for more detail.
+
+`--trusted-checkpoint` starts a fresh database from a trusted operator's
+current finalized snapshot instead of verifying history from genesis.
+See [joining from a trusted checkpoint](../../docs/deployment.md#joining-from-a-trusted-checkpoint)
+for pin verification, rotation and restart instructions.
 
 ## Finding peers
 

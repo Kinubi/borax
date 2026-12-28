@@ -33,8 +33,13 @@ use crate::store::{Column, KeyValueStore, StoreError};
 
 const META_GENESIS: &[u8] = b"genesis";
 const META_ANCHOR: &[u8] = b"anchor";
+const META_BOOTSTRAP: &[u8] = b"bootstrap";
 const META_FLOOR: &[u8] = b"floor";
 const META_LAST_PROPOSED: &[u8] = b"last_proposed";
+
+fn checkpoint_hash(genesis: &Hash, block: &[u8], snapshot: &[u8]) -> Hash {
+    borax_core::crypto::tagged_hash("borax/checkpoint/v1", &[genesis, block, snapshot])
+}
 
 /// Storage policy for a [`Chain`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +56,10 @@ pub struct ChainConfig {
 /// Why a chain could not be opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChainError {
+    /// A different checkpoint or ordinary replay already initialized the store.
+    CheckpointMismatch,
+    /// A fresh store was configured to download a checkpoint with no buffer.
+    CheckpointDisabled,
     Genesis(GenesisError),
     /// The store holds a chain with a different genesis.
     GenesisMismatch,
@@ -114,6 +123,9 @@ pub struct Chain {
     anchor_height: u64,
     floor: u64,
     replaying: bool,
+    bootstrap_pin: Option<Hash>,
+    checkpoint_pin: Option<Hash>,
+    checkpoint_cache: core::cell::OnceCell<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Chain {
@@ -142,6 +154,9 @@ impl Chain {
             anchor_height: 0,
             floor: 0,
             replaying: false,
+            bootstrap_pin: None,
+            checkpoint_pin: None,
+            checkpoint_cache: core::cell::OnceCell::new(),
         };
 
         match chain.store.get(Column::Meta, META_GENESIS)? {
@@ -155,12 +170,31 @@ impl Chain {
             }
         }
         chain.floor = chain.meta_u64(META_FLOOR)?.unwrap_or(0);
+        if let Some(bytes) = chain.store.get(Column::Meta, META_BOOTSTRAP)? {
+            let (pin, hash, height): (Hash, Hash, u64) =
+                postcard::from_bytes(&bytes).map_err(|_| StoreError::Corrupt)?;
+            chain.bootstrap_pin = Some(pin);
+            chain.floor = chain.floor.max(height);
+            // Finish an interrupted install after the single commit record.
+            let anchor = chain.store.get(Column::Meta, META_ANCHOR)?;
+            if anchor.is_none()
+                || (anchor.as_deref() == Some(hash.as_slice())
+                    && chain.canonical_hash(height)? != Some(hash))
+            {
+                chain.set_canonical(height, &hash)?;
+                chain.store.put(Column::Meta, META_ANCHOR, &hash)?;
+                chain.store.flush()?;
+            }
+        }
 
         let (anchor, anchor_state) = match chain.load_anchor()? {
             Some(anchor) => anchor,
             None => (genesis_block, genesis.state()),
         };
         let anchor_hash = anchor.hash();
+        if anchor.header.height > 0 {
+            chain.remember_checkpoint(&anchor, &anchor_state.to_bytes())?;
+        }
         chain.anchor_height = anchor.header.height;
         chain.head = anchor_hash;
         chain.finalized = anchor_hash;
@@ -188,7 +222,7 @@ impl Chain {
             .get(Column::Snapshots, &hash)?
             .ok_or(StoreError::Corrupt)?;
         let state = State::from_bytes(&snapshot).map_err(|_| StoreError::Corrupt)?;
-        if state.state_root() != block.header.state_root {
+        if block.hash() != hash || state.state_root() != block.header.state_root {
             return Err(StoreError::Corrupt);
         }
         Ok(Some((block, state)))
@@ -432,7 +466,135 @@ impl Chain {
             self.store.delete(Column::Snapshots, &previous)?;
         }
         self.anchor_height = height;
+        let block = self.block(hash)?.ok_or(StoreError::Corrupt)?;
+        self.remember_checkpoint(&block, &snapshot)?;
         Ok(())
+    }
+
+    fn remember_checkpoint(&mut self, block: &Block, snapshot: &[u8]) -> Result<(), StoreError> {
+        let encoded = postcard::to_allocvec(block).map_err(|_| StoreError::Corrupt)?;
+        let pin = checkpoint_hash(&self.genesis_hash, &encoded, snapshot);
+        self.checkpoint_cache.take();
+        self.checkpoint_pin = Some(pin);
+        log::info!(
+            "checkpoint at height {}: {}",
+            block.header.height,
+            borax_core::hex::encode(&pin)
+        );
+        Ok(())
+    }
+
+    /// The operator pin of the current finalized snapshot, if one exists.
+    pub fn checkpoint_pin(&self) -> Option<Hash> {
+        self.checkpoint_pin
+    }
+
+    pub(crate) fn needs_checkpoint(&self, pin: Hash) -> Result<bool, ChainError> {
+        match self.bootstrap_pin {
+            Some(existing) if existing == pin => Ok(false),
+            None if self.head().height == 0 => Ok(true),
+            _ => Err(ChainError::CheckpointMismatch),
+        }
+    }
+
+    pub(crate) fn checkpoint_chunk(
+        &self,
+        pin: Hash,
+        offset: usize,
+        limit: usize,
+        cap: u32,
+    ) -> Result<Option<(u32, Vec<u8>)>, StoreError> {
+        if self.checkpoint_pin != Some(pin) || limit == 0 || cap == 0 {
+            return Ok(None);
+        }
+        if self.checkpoint_cache.get().is_none() {
+            let hash = self
+                .canonical_hash(self.anchor_height)?
+                .ok_or(StoreError::Corrupt)?;
+            let block = self
+                .store
+                .get(Column::Blocks, &hash)?
+                .ok_or(StoreError::Corrupt)?;
+            let snapshot = self
+                .store
+                .get(Column::Snapshots, &hash)?
+                .ok_or(StoreError::Corrupt)?;
+            if block.len().saturating_add(snapshot.len()) > cap as usize {
+                return Ok(None);
+            }
+            self.checkpoint_cache
+                .set((block, snapshot))
+                .expect("empty checkpoint cache");
+        }
+        let (block, snapshot) = self.checkpoint_cache.get().expect("initialized above");
+        let total = block.len().saturating_add(snapshot.len());
+        if total > cap as usize || offset >= total {
+            return Ok(None);
+        }
+        let end = offset.saturating_add(limit).min(total);
+        let mut bytes = Vec::with_capacity(end - offset);
+        if offset < block.len() {
+            bytes.extend_from_slice(&block[offset..end.min(block.len())]);
+        }
+        if end > block.len() {
+            bytes.extend_from_slice(
+                &snapshot[offset.saturating_sub(block.len())..end - block.len()],
+            );
+        }
+        Ok(Some((total as u32, bytes)))
+    }
+
+    /// Authenticate the entire payload before decoding any peer-supplied lengths.
+    pub(crate) fn install_checkpoint(
+        &mut self,
+        pin: Hash,
+        bytes: &[u8],
+    ) -> Result<Option<usize>, StoreError> {
+        if self.head().height != 0 || checkpoint_hash(&self.genesis_hash, bytes, &[]) != pin {
+            return Ok(None);
+        }
+        let Ok((block, snapshot)) = postcard::take_from_bytes::<Block>(bytes) else {
+            return Ok(None);
+        };
+        let Ok(state) = State::from_bytes(snapshot) else {
+            return Ok(None);
+        };
+        let height = block.header.height;
+        if height == 0
+            || height == u64::MAX
+            || block.verify_signature().is_err()
+            || block.header.body_root != borax_core::models::block::body_root(&block.transactions)
+            || block.header.state_root != state.state_root()
+        {
+            return Ok(None);
+        }
+        let hash = block.hash();
+        let record =
+            postcard::to_allocvec(&(pin, hash, height)).map_err(|_| StoreError::Corrupt)?;
+        self.put_block(&block)?;
+        self.store.put(Column::Snapshots, &hash, snapshot)?;
+        self.store.flush()?;
+        self.store.put(Column::Meta, META_BOOTSTRAP, &record)?;
+        self.store.flush()?;
+        self.set_canonical(height, &hash)?;
+        self.store.put(Column::Meta, META_ANCHOR, &hash)?;
+        self.store.flush()?;
+        self.entries.clear();
+        self.entries.insert(
+            hash,
+            Entry {
+                header: block.header,
+                signature: block.signature,
+                state,
+            },
+        );
+        self.head = hash;
+        self.finalized = hash;
+        self.anchor_height = height;
+        self.floor = height;
+        self.bootstrap_pin = Some(pin);
+        self.checkpoint_pin = Some(pin);
+        Ok(Some(block.transactions.len()))
     }
 
     fn prune_history(&mut self) -> Result<(), StoreError> {
@@ -448,6 +610,7 @@ impl Chain {
         if floor <= self.floor {
             return Ok(());
         }
+
         // Genesis is kept so the store can always be recognised.
         for height in self.floor.max(1)..floor {
             if let Some(hash) = self.canonical_hash(height)? {

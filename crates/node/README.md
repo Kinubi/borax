@@ -89,6 +89,15 @@ that sync from genesis.
 ahead. If a peer announces a block on a fork the node has not seen, the node
 fetches that fork from the last finalized height.
 
+**Checkpoint bootstrap.** For a fresh store, set `NodeConfig::trusted_checkpoint`
+to a pin obtained independently from a trusted operator's `Chain::checkpoint_pin()`.
+Only the latest finalized snapshot is served. The node verifies the pin,
+signature and roots before installing it and syncing later blocks. This skips
+historical validation; leave the pin unset to replay from genesis instead.
+`max_checkpoint_bytes` caps the encoded bundle (8 MiB by default, 256 KiB
+with `embedded()`). Budget additional memory for decoded state and storage
+reads. Zero disables serving and must not be used to download a checkpoint.
+
 **Transaction pool.** Transactions are queued per sender in sequence order
 and offered to block production by fee. A transaction with the same sender
 and sequence replaces a pending one only if it pays a higher fee. When the
@@ -131,9 +140,7 @@ constrained devices.
 - Finality is a local depth rule, not a vote. Two halves of a network that
   are separated for longer than `finality_depth` blocks will not merge
   again on their own.
-- A node with `block_retention` set cannot bootstrap a new node from
-  genesis, and there is no state sync yet, so a network needs at least one
-  node that keeps full history.
+- Pruned and checkpoint-bootstrapped nodes cannot serve full genesis replay.
 
 ## License
 

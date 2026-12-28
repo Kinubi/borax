@@ -110,6 +110,9 @@ struct Run {
     /// Keep only this many recent blocks on disk.
     #[arg(long)]
     block_retention: Option<u64>,
+    /// Bootstrap a fresh database from a trusted 32-byte checkpoint pin (hex).
+    #[arg(long)]
+    trusted_checkpoint: Option<String>,
 }
 
 #[cfg(feature = "iroh")]
@@ -198,6 +201,10 @@ async fn run(args: Run) -> Result<()> {
     let mut options = NodeOptions::new(args.data_dir, chain, identity);
     options.node.produce_blocks = args.validator;
     options.node.block_retention = args.block_retention;
+    if let Some(pin) = args.trusted_checkpoint {
+        options.node.trusted_checkpoint =
+            Some(hex::decode_array(&pin).context("expected a 32-byte hexadecimal checkpoint pin")?);
+    }
     options.listen = args.listen;
     options.peers = args.peer;
     options.advertise = args.advertise;

@@ -35,6 +35,9 @@ use crate::discovery::AddressBook;
 use crate::mempool::Mempool;
 use crate::store::KeyValueStore;
 
+mod checkpoint;
+use checkpoint::Download;
+
 /// Room left in a frame for everything around the blocks of a response.
 const FRAME_OVERHEAD: usize = 64;
 
@@ -113,6 +116,7 @@ pub enum DropReason {
 }
 
 struct Peer {
+    checkpoint_retry: Option<u64>,
     info: PeerInfo,
     /// The highest block the peer is believed to have.
     head_height: u64,
@@ -123,6 +127,7 @@ struct Peer {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RequestKind {
+    Checkpoint,
     Status,
     Blocks,
     Peers,
@@ -147,6 +152,7 @@ enum BlockOutcome {
 /// A full node: chain, transaction pool, peer bookkeeping and, optionally,
 /// block production.
 pub struct NodeEngine {
+    download: Option<Download>,
     config: NodeConfig,
     chain: Chain,
     mempool: Mempool,
@@ -193,8 +199,18 @@ impl NodeEngine {
             },
         )?;
         let last_proposed_slot = chain.last_proposed_slot()?;
+        let download = match config.trusted_checkpoint {
+            Some(pin) if chain.needs_checkpoint(pin)? => {
+                if config.max_checkpoint_bytes == 0 {
+                    return Err(ChainError::CheckpointDisabled);
+                }
+                Some(Download::new(pin))
+            }
+            _ => None,
+        };
 
         Ok(Self {
+            download,
             mempool: Mempool::new(config.mempool_capacity),
             book: AddressBook::new(identity.peer_id(), config.max_known_peers),
             next_discovery_ms: 0,
@@ -291,7 +307,16 @@ impl NodeEngine {
             wake = Some(wake.map_or(next, |w| w.min(next)));
         }
 
-        if self.config.produce_blocks {
+        if self.download.is_some() {
+            if !self
+                .requests
+                .values()
+                .any(|p| p.kind == RequestKind::Checkpoint)
+                && let Some(retry) = self.peers.values().filter_map(|p| p.checkpoint_retry).min()
+            {
+                wake = Some(wake.map_or(retry, |w| w.min(retry)));
+            }
+        } else if self.config.produce_blocks {
             let params = self.chain.params();
             let next_slot_start = match params.slot_at(now_ms) {
                 Some(slot) => params.slot_start_ms(slot + 1),
@@ -313,9 +338,15 @@ impl NodeEngine {
         }
 
         self.expire_requests(now_ms);
-        self.continue_sync(now_ms);
+        if self.download.is_some() {
+            self.continue_checkpoint(now_ms);
+        } else {
+            self.continue_sync(now_ms);
+        }
         self.discover(now_ms);
-        self.maybe_produce(now_ms);
+        if self.download.is_none() {
+            self.maybe_produce(now_ms);
+        }
         core::mem::take(&mut self.actions)
     }
 
@@ -327,6 +358,8 @@ impl NodeEngine {
                 self.peers.insert(
                     peer,
                     Peer {
+                        checkpoint_retry: (role == PeerRole::Node)
+                            .then(|| now_ms.saturating_add(self.config.request_timeout_ms.max(1))),
                         info,
                         head_height: 0,
                         fork_cursor: None,
@@ -376,6 +409,7 @@ impl NodeEngine {
 
     fn on_request(&mut self, now_ms: u64, peer: PeerId, id: u64, request: Request) {
         let response = match request {
+            Request::Checkpoint { pin, offset } => self.serve_checkpoint(peer, pin, offset),
             Request::Status => Response::Status(self.status()),
             Request::Blocks {
                 from_height,
@@ -441,7 +475,16 @@ impl NodeEngine {
                 }
                 if let Some(entry) = self.peers.get_mut(&peer) {
                     entry.head_height = status.head_height;
+                    entry.checkpoint_retry = Some(now_ms);
                 }
+            }
+            (RequestKind::Checkpoint, Response::Checkpoint { total, bytes }) => {
+                self.on_checkpoint(now_ms, peer, total, bytes);
+            }
+            (RequestKind::Checkpoint, _) => {
+                log::warn!(
+                    "peer cannot serve the pinned checkpoint; check the pin and snapshot limits"
+                );
             }
             (RequestKind::Blocks, Response::Blocks(response)) => {
                 self.on_blocks(now_ms, peer, response);
@@ -522,6 +565,12 @@ impl NodeEngine {
 
     fn on_announced_block(&mut self, now_ms: u64, peer: PeerId, block: Block) {
         let height = block.header.height;
+        if self.download.is_some() {
+            if let Some(entry) = self.peers.get_mut(&peer) {
+                entry.head_height = entry.head_height.max(height);
+            }
+            return;
+        }
         match self.receive_block(now_ms, Some(peer), block) {
             BlockOutcome::UnknownParent => {
                 let head_height = self.chain.head().height;
@@ -609,6 +658,9 @@ impl NodeEngine {
         source: Option<PeerId>,
         transaction: Transaction,
     ) -> Result<Hash, RejectReason> {
+        if self.download.is_some() {
+            return Err(RejectReason::Invalid);
+        }
         let id = self.mempool.add(
             self.chain.params(),
             self.chain.head_state(),

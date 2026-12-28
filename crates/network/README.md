@@ -9,8 +9,10 @@ With default features the crate is `no_std + alloc` and contains only what
 every participant has to agree on:
 
 - `wire`: the requests a peer can make (`Status`, `Blocks`, `AnnounceBlock`,
-  `AnnounceTransaction`, `Account`, `SubmitTransaction`) and their
+  `AnnounceTransaction`, `Account`, `SubmitTransaction`, `Peers`, `Checkpoint`) and their
   responses.
+  Checkpoint requests use byte offsets and require a peer supporting the
+  extension. The new variants are appended so existing message tags do not change.
 - `hello`: the handshake run once per connection. Each side proves it holds
   a chain key, binds that key to the identity the transport authenticated,
   and states which chain (by genesis hash) it is on and whether it is a
