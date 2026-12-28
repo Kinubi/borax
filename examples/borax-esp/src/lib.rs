@@ -46,7 +46,7 @@ use iroh::dns::DnsResolver;
 use iroh::endpoint::presets;
 
 use crate::config::Config;
-use crate::diagnostics::HeapStats;
+use crate::diagnostics::Diagnostics;
 use crate::identity::DeviceIdentity;
 use crate::platform::EspPlatform;
 use crate::store::NvsStore;
@@ -223,6 +223,13 @@ async fn node(config: Config, nvs: EspDefaultNvsPartition, address: IpAddr) -> R
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+
+    tokio::spawn(async {
+        loop {
+            log::info!("{}", Diagnostics::capture());
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
 

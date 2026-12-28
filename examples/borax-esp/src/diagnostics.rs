@@ -1,3 +1,5 @@
+use core::fmt;
+
 use esp_idf_hal::sys::nvs_stats_t;
 use esp_idf_svc::sys;
 
@@ -14,6 +16,22 @@ pub struct HeapStats {
     pub minimum_free_heap: usize,
     pub largest_free_block: usize,
     pub heap_type: HeapType,
+}
+
+impl fmt::Display for HeapStats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let region = match self.heap_type {
+            HeapType::Internal => "Internal RAM",
+            HeapType::External => "PSRAM",
+        };
+        write!(
+            f,
+            "{region}: free={} KiB min={} KiB largest={} KiB",
+            self.free_heap / 1024,
+            self.minimum_free_heap / 1024,
+            self.largest_free_block / 1024
+        )
+    }
 }
 
 impl HeapStats {
@@ -35,7 +53,7 @@ impl HeapStats {
     }
 }
 
-#[derive(Default, Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct NvsStats {
     pub used_entries: usize,
     pub total_entries: usize,
@@ -53,11 +71,6 @@ impl NvsStats {
             total_entries: nvs_stats.total_entries,
         })
     }
-
-    pub fn refresh(&mut self) -> Result<(), sys::EspError> {
-        *self = Self::capture()?;
-        Ok(())
-    }
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -66,38 +79,67 @@ pub struct Diagnostics {
     pub external_heap_stats: HeapStats,
     pub stack_high_water_mark: usize,
     pub wifi_rssi: Option<i32>,
-    pub nvs_stats: NvsStats,
+    pub nvs_stats: Option<NvsStats>,
+}
+
+impl fmt::Display for Diagnostics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{}", self.internal_heap_stats)?;
+        writeln!(f, "{}", self.external_heap_stats)?;
+        writeln!(
+            f,
+            "Stack: minimum remaining={} KiB",
+            self.stack_high_water_mark / 1024
+        )?;
+        match self.wifi_rssi {
+            Some(rssi) => writeln!(f, "Wi-Fi: RSSI={rssi} dBm")?,
+            None => writeln!(f, "Wi-Fi: RSSI=N/A")?,
+        }
+        match self.nvs_stats {
+            Some(stats) => write!(
+                f,
+                "NVS: {}/{} entries",
+                stats.used_entries, stats.total_entries
+            ),
+            None => write!(f, "NVS: N/A"),
+        }
+    }
 }
 
 impl Diagnostics {
-    pub fn new() -> Self {
+    /// Samples the current task's stack and device resources independently.
+    pub fn capture() -> Self {
         Self {
             internal_heap_stats: HeapStats::capture(HeapType::Internal),
             external_heap_stats: HeapStats::capture(HeapType::External),
-            stack_high_water_mark: 0,
-            wifi_rssi: None,
-            nvs_stats: NvsStats::default(),
+            stack_high_water_mark: Self::capture_stack_high_water_mark(),
+            wifi_rssi: Self::capture_wifi_rssi().unwrap_or_else(|error| {
+                log::warn!("failed to capture Wi-Fi RSSI: {error}");
+                None
+            }),
+            nvs_stats: NvsStats::capture()
+                .inspect_err(|error| log::warn!("failed to capture NVS statistics: {error}"))
+                .ok(),
         }
     }
 
-    pub fn capture_stack_high_water_mark(&mut self) {
+    fn capture_stack_high_water_mark() -> usize {
         // SAFETY: A null handle selects the currently executing task.
-        unsafe {
-            self.stack_high_water_mark =
-                sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) as usize
-        }
+        unsafe { sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) as usize }
     }
 
-    pub fn capture_wifi_rssi(&mut self) -> Result<(), sys::EspError> {
-        self.wifi_rssi = None;
+    fn capture_wifi_rssi() -> Result<Option<i32>, sys::EspError> {
         let mut rssi = 0;
         // SAFETY: rssi is a valid, writable output parameter.
         let result = unsafe { sys::esp_wifi_sta_get_rssi(&mut rssi) };
         if result == sys::ESP_ERR_WIFI_NOT_CONNECT as i32 {
-            return Ok(());
+            return Ok(None);
         }
         sys::esp!(result)?;
-        self.wifi_rssi = Some(rssi);
-        Ok(())
+        Ok(Some(rssi))
+    }
+
+    pub fn refresh(&mut self) {
+        *self = Self::capture();
     }
 }

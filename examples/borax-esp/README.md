@@ -67,6 +67,11 @@ BORAX_PEERS=<endpoint id>@192.168.0.10:4002 cargo run
 The device joins the network, sets its clock, connects to the node, syncs
 the chain and then follows it block by block, logging each new head.
 
+When the node starts and every 60 seconds thereafter, the info log reports
+free, minimum free and largest contiguous memory for internal RAM and PSRAM,
+minimum remaining node stack, Wi-Fi RSSI and NVS entries used versus total.
+Unavailable Wi-Fi or NVS readings appear as `N/A`.
+
 It also works the other way round, which helps when the computer's
 firewall refuses inbound connections. The device logs its own address at
 startup as `iroh address <endpoint id>@<ip>:<port>`. Flash it without
