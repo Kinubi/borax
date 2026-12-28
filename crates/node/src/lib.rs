@@ -65,6 +65,7 @@ pub mod config;
 mod discovery;
 pub mod engine;
 pub mod mempool;
+pub mod nodestats;
 pub mod runner;
 pub mod store;
 

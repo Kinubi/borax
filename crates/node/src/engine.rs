@@ -33,6 +33,7 @@ use crate::chain::{Chain, ChainConfig, ChainError, ImportError};
 use crate::config::NodeConfig;
 use crate::discovery::AddressBook;
 use crate::mempool::Mempool;
+use crate::nodestats::{NodeCounters, NodeStats};
 use crate::store::KeyValueStore;
 
 mod checkpoint;
@@ -184,6 +185,8 @@ pub struct NodeEngine {
     /// The peer asked last, so that each gets a turn.
     last_asked: Option<PeerId>,
     actions: Vec<NodeAction>,
+    counters: NodeCounters,
+    started_at_ms: Option<u64>,
 }
 
 impl NodeEngine {
@@ -242,6 +245,8 @@ impl NodeEngine {
             last_proposed_slot,
             last_attempt: None,
             actions: Vec::new(),
+            counters: NodeCounters::new(),
+            started_at_ms: None,
         })
     }
 
@@ -359,6 +364,7 @@ impl NodeEngine {
 
     /// Advances the node. `now_ms` is unix time in milliseconds.
     pub fn step(&mut self, now_ms: u64, input: NodeInput) -> Vec<NodeAction> {
+        self.started_at_ms.get_or_insert(now_ms);
         self.banned_until.retain(|peer, until| {
             if *until <= now_ms {
                 self.book.unblock(peer);
@@ -390,6 +396,25 @@ impl NodeEngine {
             self.maybe_produce(now_ms);
         }
         core::mem::take(&mut self.actions)
+    }
+
+    pub fn stats(&self, now_ms: u64) -> NodeStats {
+        let sync_target = self
+            .peers
+            .values()
+            .filter(|peer| peer.info.role == PeerRole::Node)
+            .map(|peer| peer.head_height)
+            .max();
+        NodeStats {
+            head_height: self.chain.head().height,
+            finalized_height: self.chain.finalized().height,
+            connected_peers: self.peer_count(),
+            known_peers: self.known_peer_count(),
+            pending_transactions: self.mempool.len(),
+            sync_target,
+            uptime_ms: now_ms.saturating_sub(self.started_at_ms.unwrap_or(now_ms)),
+            node_counters: self.counters,
+        }
     }
 
     fn on_network(&mut self, now_ms: u64, event: NetworkEvent) {
@@ -703,14 +728,17 @@ impl NodeEngine {
         match self.chain.import(block.clone()) {
             Ok(imported) => {
                 if imported.became_head {
-                    for reverted in &imported.reverted {
-                        for transaction in &reverted.transactions {
-                            let _ = self.mempool.add(
-                                self.chain.params(),
-                                self.chain.head_state(),
-                                transaction.clone(),
-                            );
+                    if !imported.reverted.is_empty() {
+                        for reverted in &imported.reverted {
+                            for transaction in &reverted.transactions {
+                                let _ = self.mempool.add(
+                                    self.chain.params(),
+                                    self.chain.head_state(),
+                                    transaction.clone(),
+                                );
+                            }
                         }
+                        self.counters.record_reorg();
                     }
                     self.mempool.prune(self.chain.head_state());
                     self.prune_seen_headers();
@@ -725,7 +753,10 @@ impl NodeEngine {
                     };
                     self.notify(notification);
                 }
+                self.counters
+                    .record_block_imported(block.transactions.len());
                 self.announce(source, Request::AnnounceBlock(block));
+
                 BlockOutcome::Imported
             }
             Err(ImportError::Duplicate) => BlockOutcome::Known,
@@ -733,6 +764,7 @@ impl NodeEngine {
             Err(ImportError::Invalid(error)) => BlockOutcome::Invalid(error),
             Err(ImportError::Store(_)) => {
                 self.notify(Notification::StorageError);
+
                 BlockOutcome::Failed
             }
         }
@@ -744,16 +776,25 @@ impl NodeEngine {
         transaction: Transaction,
     ) -> Result<Hash, RejectReason> {
         if self.download.is_some() {
+            self.counters.record_transaction_rejected();
             return Err(RejectReason::Invalid);
         }
-        let id = self.mempool.add(
+        match self.mempool.add(
             self.chain.params(),
             self.chain.head_state(),
             transaction.clone(),
-        )?;
-        self.notify(Notification::TransactionPooled { id });
-        self.announce(source, Request::AnnounceTransaction(transaction));
-        Ok(id)
+        ) {
+            Ok(id) => {
+                self.notify(Notification::TransactionPooled { id });
+                self.announce(source, Request::AnnounceTransaction(transaction));
+                self.counters.record_transaction_accepted();
+                Ok(id)
+            }
+            Err(err) => {
+                self.counters.record_transaction_rejected();
+                Err(err)
+            }
+        }
     }
 
     /// Remembers one signed header per active validator and slot. A second,
@@ -1105,6 +1146,11 @@ impl NodeEngine {
     }
 
     fn notify(&mut self, notification: Notification) {
+        match notification {
+            Notification::StorageError => self.counters.record_storage_error(),
+            Notification::BlockProduced { .. } => self.counters.record_block_produced(),
+            _ => {}
+        }
         self.actions.push(NodeAction::Notify(notification));
     }
 }
