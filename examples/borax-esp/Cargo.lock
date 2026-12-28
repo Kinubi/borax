@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "borax-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "p256",
  "serde",
@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "borax-esp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -300,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "borax-network"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "borax-core",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "borax-node"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "borax-core",
