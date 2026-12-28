@@ -16,6 +16,7 @@
 
 pub mod config;
 pub mod crypto;
+pub mod diagnostics;
 pub mod dns;
 pub mod identity;
 pub mod platform;
@@ -45,10 +46,10 @@ use iroh::dns::DnsResolver;
 use iroh::endpoint::presets;
 
 use crate::config::Config;
+use crate::diagnostics::Diagnostics;
 use crate::identity::DeviceIdentity;
 use crate::platform::EspPlatform;
 use crate::store::NvsStore;
-
 /// The node and the network stack run on one thread with this much stack.
 /// Block validation and the QUIC handshake are the deep call chains.
 const NODE_STACK_SIZE: usize = 96 * 1024;
@@ -102,41 +103,40 @@ pub fn run() -> Result<(), Error> {
 }
 
 fn start() -> Result<(), Error> {
-    let config = Config::from_build_env()?;
+    let mut config = Config::from_build_env()?;
     let peripherals = Peripherals::take().map_err(Error::Esp)?;
     let sys_loop = EspSystemEventLoop::take().map_err(Error::Esp)?;
     let nvs = EspDefaultNvsPartition::take().map_err(Error::Esp)?;
 
     // Wi-Fi and the clock use ESP-IDF's own timers and need no runtime.
-    // Both must outlive the node, so they are held until the end.
-    let (station, _sntp) = block_on(async {
-        let station = wifi::connect(
-            peripherals.modem,
-            sys_loop,
-            nvs.clone(),
-            config.wifi_ssid,
-            config.wifi_password,
-        )
-        .await?;
-        let sntp = wifi::sync_clock().await?;
-        Ok::<_, Error>((station, sntp))
-    })?;
-    let address = station
-        .wifi()
-        .sta_netif()
-        .get_ip_info()
-        .map_err(Error::Esp)?
-        .ip;
+    let mut station = block_on(wifi::connect(
+        peripherals.modem,
+        sys_loop,
+        nvs.clone(),
+        config.wifi_ssid,
+        config.wifi_password,
+    ))?;
+    loop {
+        let (address, sntp) = block_on(wifi::sync_clock(&mut station))?;
 
-    // iroh needs Tokio. One thread is enough, and all the device can
-    // afford: every thread has its own stack.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .max_blocking_threads(1)
-        .thread_stack_size(BLOCKING_STACK_SIZE)
-        .build()
-        .map_err(|error| Error::Node(format!("could not start the runtime: {error}")))?;
-    runtime.block_on(node(config, nvs, IpAddr::V4(address)))
+        // iroh needs Tokio. One thread is enough, and all the device can
+        // afford: every thread has its own stack.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .thread_stack_size(BLOCKING_STACK_SIZE)
+            .build()
+            .map_err(|error| Error::Node(format!("could not start the runtime: {error}")))?;
+        let running = Box::pin(node(config, nvs.clone(), IpAddr::V4(address)));
+        let monitor = Box::pin(wifi::monitor(&mut station, sntp, address));
+        match runtime.block_on(future::select(running, monitor)) {
+            Either::Left((result, _)) => return result,
+            Either::Right((result, _)) => result?,
+        }
+        // Drop all endpoint and background tasks before binding the same port.
+        drop(runtime);
+        config = Config::from_build_env()?;
+    }
 }
 
 async fn node(config: Config, nvs: EspDefaultNvsPartition, address: IpAddr) -> Result<(), Error> {
@@ -222,6 +222,13 @@ async fn node(config: Config, nvs: EspDefaultNvsPartition, address: IpAddr) -> R
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+
+    tokio::spawn(async {
+        loop {
+            log::info!("{}", Diagnostics::capture());
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
 

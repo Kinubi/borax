@@ -67,6 +67,11 @@ BORAX_PEERS=<endpoint id>@192.168.0.10:4002 cargo run
 The device joins the network, sets its clock, connects to the node, syncs
 the chain and then follows it block by block, logging each new head.
 
+When the node starts and every 60 seconds thereafter, the info log reports
+free, minimum free and largest contiguous memory for internal RAM and PSRAM,
+minimum remaining node stack, Wi-Fi RSSI and NVS entries used versus total.
+Unavailable Wi-Fi or NVS readings appear as `N/A`.
+
 It also works the other way round, which helps when the computer's
 firewall refuses inbound connections. The device logs its own address at
 startup as `iroh address <endpoint id>@<ip>:<port>`. Flash it without
@@ -88,7 +93,12 @@ toolchain, so cargo commands must be run from here, or through the
 
 **The clock matters.** Slots are derived from wall-clock time. The device
 waits for SNTP before starting the node and cannot run without a time
-server.
+server. Wi-Fi retries back off from one second to one minute. Startup retries
+time queries until the clock is set. Once running, the device checks the link
+every five seconds and restarts SNTP after reconnecting or two hours without
+a successful update. A changed DHCP address restarts the node from NVS to
+advertise the new address; pending in-memory transactions are lost on restart.
+Unchanged chain records are not rewritten to flash.
 
 **Storage is small and bounded.** The node keeps the last 256 blocks and a
 state snapshot (`NodeConfig::embedded()`), in a 1 MiB NVS partition defined

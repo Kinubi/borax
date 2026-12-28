@@ -183,6 +183,15 @@ async fn followers_sync_and_a_transaction_is_included() {
     )
     .await;
 
+    let stats = tokio::time::timeout(Duration::from_secs(5), follower.stats())
+        .await
+        .expect("timed out waiting for follower stats")
+        .unwrap();
+    assert!(stats.head_height >= 3);
+    assert_eq!(stats.pending_transactions, 0);
+    assert_eq!(stats.node_counters.transactions_included, 1);
+    assert_eq!(stats.node_counters.blocks_produced, 0);
+
     // A node that is stopped and started again picks up where it was.
     follower.shutdown().await.unwrap();
     let mut restart_options = options(&follower_dir, &genesis, generate_identity());

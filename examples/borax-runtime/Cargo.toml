@@ -16,6 +16,7 @@ borax-node = { workspace = true }
 borax-network = { workspace = true, features = ["libp2p"] }
 anyhow = "1"
 async-channel = { workspace = true, features = ["std"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4", features = ["derive"] }
 env_logger = "0.11"
 log = { workspace = true }

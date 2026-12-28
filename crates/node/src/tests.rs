@@ -368,6 +368,139 @@ fn two_validator_genesis(a: &SoftwareIdentity, b: &SoftwareIdentity) -> Genesis 
 }
 
 #[test]
+fn stats_measure_uptime_from_first_step_even_when_idle() {
+    let mut sim = Sim::new(Genesis::development());
+    let node = sim.add(identity(2), NodeConfig::default());
+    let engine = &mut sim.nodes[node].engine;
+    let fresh = engine.stats(100);
+    assert_eq!(fresh.uptime_ms, 0);
+    assert_eq!(fresh.sync_target, None);
+    assert_eq!(fresh.node_counters.blocks_produced, 0);
+    assert_eq!(fresh.node_counters.blocks_imported, 0);
+    assert_eq!(fresh.node_counters.transactions_received(), 0);
+    assert_eq!(fresh.node_counters.transactions_included, 0);
+    assert_eq!(fresh.node_counters.reorgs, 0);
+    assert_eq!(fresh.node_counters.storage_errors, 0);
+
+    engine.step(200, NodeInput::Tick);
+    engine.step(300, NodeInput::Tick);
+    assert_eq!(engine.stats(550).uptime_ms, 350);
+    assert_eq!(engine.stats(150).uptime_ms, 0);
+}
+
+#[test]
+fn stats_track_sync_sources_not_wallet_connections() {
+    let mut sim = Sim::new(Genesis::development());
+    let source = sim.add(dev_validator(), producing());
+    sim.slots(1..=3);
+    let follower = sim.add(identity(2), NodeConfig::default());
+    let wallet = sim.add(identity(3), NodeConfig::default());
+    let info = sim.info(wallet, PeerRole::Client);
+    sim.input(
+        follower,
+        NodeInput::Network(NetworkEvent::PeerConnected { info }),
+    );
+    assert_eq!(
+        sim.nodes[follower].engine.stats(sim.now_ms).sync_target,
+        None
+    );
+    sim.connect(source, follower);
+    let stats = sim.nodes[follower].engine.stats(sim.now_ms);
+    assert_eq!(stats.connected_peers, 2);
+    assert_eq!(stats.sync_target, Some(3));
+    assert_eq!(stats.node_counters.blocks_imported, 3);
+    assert_eq!(stats.node_counters.blocks_produced, 0);
+    sim.disconnect(source, follower);
+    assert_eq!(
+        sim.nodes[follower].engine.stats(sim.now_ms).sync_target,
+        None
+    );
+}
+
+#[test]
+fn stats_count_submission_outcomes_and_local_imports_once() {
+    let mut sim = Sim::new(Genesis::development());
+    let node = sim.add(dev_validator(), producing());
+    let tx = transfer(&sim.genesis, &dev_validator(), &identity(9), 250, 0, 3);
+    sim.input(node, NodeInput::SubmitTransaction(tx.clone()));
+    sim.input(node, NodeInput::SubmitTransaction(tx));
+    let before = sim.nodes[node].engine.stats(sim.now_ms);
+    assert_eq!(before.pending_transactions, 1);
+    assert_eq!(before.node_counters.transactions_accepted, 1);
+    assert_eq!(before.node_counters.transactions_rejected, 1);
+    assert_eq!(before.node_counters.transactions_received(), 2);
+
+    sim.slot(1);
+    sim.slot(1);
+    let after = sim.nodes[node].engine.stats(sim.now_ms);
+    assert_eq!(after.head_height, 1);
+    assert_eq!(after.pending_transactions, 0);
+    assert_eq!(after.node_counters.blocks_produced, 1);
+    assert_eq!(after.node_counters.blocks_imported, 1);
+    assert_eq!(after.node_counters.transactions_included, 1);
+    assert_eq!(after.node_counters.reorgs, 0);
+    assert_eq!(before.node_counters.transactions_included, 0);
+}
+
+#[test]
+fn stats_at_slot_boundary_do_not_skip_production() {
+    use crate::runner::{LocalCommand, NodeChannels, Platform, run};
+    use core::cell::Cell;
+    use core::task::{Context, Waker};
+
+    struct Clock(Cell<u64>);
+    impl Platform for &Clock {
+        fn now_ms(&self) -> u64 {
+            self.0.get()
+        }
+
+        async fn sleep_ms(&self, duration_ms: u64) {
+            let deadline = self.now_ms() + duration_ms;
+            core::future::poll_fn(|_| {
+                if self.now_ms() >= deadline {
+                    core::task::Poll::Ready(())
+                } else {
+                    core::task::Poll::Pending
+                }
+            })
+            .await
+        }
+    }
+
+    let genesis = Genesis::development();
+    let clock = Clock(Cell::new(genesis.params.slot_start_ms(0)));
+    let engine = NodeEngine::new(
+        &genesis,
+        Box::new(MemoryStore::new()),
+        Box::new(dev_validator()),
+        producing(),
+    )
+    .unwrap();
+    let (_events, network_events) = async_channel::unbounded();
+    let (network_commands, _commands) = async_channel::unbounded();
+    let (local, local_commands) = async_channel::unbounded();
+    let (notify, notifications) = async_channel::unbounded();
+    let channels = NodeChannels {
+        network_events,
+        network_commands,
+        local_commands,
+        notifications: Some(notify),
+    };
+    let mut runner = core::pin::pin!(run(engine, &clock, channels));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(runner.as_mut().poll(&mut cx).is_pending());
+    clock.0.set(genesis.params.slot_start_ms(1));
+    let (reply, stats) = async_channel::bounded(1);
+    local.try_send(LocalCommand::GetStats(reply)).unwrap();
+    assert!(runner.as_mut().poll(&mut cx).is_pending());
+    assert!(stats.try_recv().is_ok());
+    assert!(
+        core::iter::from_fn(|| notifications.try_recv().ok())
+            .any(|n| matches!(n, Notification::BlockProduced { height: 1, .. }))
+    );
+}
+
+#[test]
 fn validator_produces_and_follower_follows() {
     let mut sim = Sim::new(Genesis::development());
     let validator = sim.add(dev_validator(), producing());
@@ -378,6 +511,10 @@ fn validator_produces_and_follower_follows() {
 
     assert_eq!(sim.height(validator), 5);
     assert_eq!(sim.height(follower), 5);
+    assert_eq!(
+        sim.nodes[follower].engine.stats(sim.now_ms).sync_target,
+        Some(5)
+    );
     assert_eq!(sim.head(validator), sim.head(follower));
     assert!(
         sim.nodes[validator]
