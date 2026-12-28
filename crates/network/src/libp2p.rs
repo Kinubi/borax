@@ -119,11 +119,20 @@ impl Libp2pNetwork {
     }
 }
 
-#[derive(NetworkBehaviour)]
-struct Behaviour {
-    stream: libp2p_stream::Behaviour,
-    ping: ping::Behaviour,
+// The derive generates unreachable calls for uninhabited handler events on
+// some Rust versions. Scope the allowance to the generated implementation.
+#[allow(unreachable_code)]
+mod behaviour {
+    use super::{NetworkBehaviour, ping};
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct Behaviour {
+        pub(super) stream: libp2p_stream::Behaviour,
+        pub(super) ping: ping::Behaviour,
+    }
 }
+
+use behaviour::{Behaviour, BehaviourEvent};
 
 /// `address` with this node's peer id appended, in the form other nodes
 /// dial.
