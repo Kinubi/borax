@@ -132,7 +132,7 @@ impl Diagnostics {
         let mut rssi = 0;
         // SAFETY: rssi is a valid, writable output parameter.
         let result = unsafe { sys::esp_wifi_sta_get_rssi(&mut rssi) };
-        if result == sys::ESP_ERR_WIFI_NOT_CONNECT as i32 {
+        if result == sys::ESP_ERR_WIFI_NOT_CONNECT {
             return Ok(None);
         }
         sys::esp!(result)?;

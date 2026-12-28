@@ -1115,6 +1115,32 @@ fn stored_block_count_is_bounded() {
 }
 
 #[test]
+fn partition_after_finalization_preserves_the_shared_prefix() {
+    let (a, b) = (identity(31), identity(32));
+    let mut genesis = two_validator_genesis(&a, &b);
+    genesis.params.finality_depth = 16;
+    let mut sim = Sim::new(genesis);
+    let left = sim.add(a, producing());
+    let right = sim.add(b, producing());
+    sim.connect(left, right);
+    sim.slots(1..=20);
+    assert_eq!(sim.head(left), sim.head(right));
+    let shared = sim.head(left);
+    assert!(sim.nodes[left].engine.stats(sim.now_ms).finalized_height > 0);
+    sim.disconnect(left, right);
+    sim.slots(21..=32);
+    assert_ne!(sim.head(left), sim.head(right));
+    sim.connect(left, right);
+    sim.slots(33..=52);
+    assert_eq!(sim.head(left), sim.head(right));
+    assert!(sim.nodes[left].engine.stats(sim.now_ms).finalized_height > 20);
+    for index in [left, right] {
+        let chain = sim.nodes[index].engine.chain();
+        assert_eq!(chain.canonical_hash(20).unwrap(), Some(shared));
+    }
+}
+
+#[test]
 fn partitioned_validators_converge_after_reconnecting() {
     let (a, b) = (identity(31), identity(32));
     let mut sim = Sim::new(two_validator_genesis(&a, &b));
