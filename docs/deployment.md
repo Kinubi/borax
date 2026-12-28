@@ -405,8 +405,9 @@ networks. It has not been audited. In particular:
 - **Peer discovery limits what one malicious peer can do, not what many
   can.** A node whose first contacts are all hostile can be kept from the
   honest network; give nodes more than one bootstrap address.
-- **The address list is not persisted.** After a restart a node starts
-  again from the peers on its command line.
+- **Cached addresses can go stale.** Signed addresses survive restarts,
+  but keep several reachable bootstrap peers configured. `--no-discovery`
+  bypasses the cache.
 
 [architecture.md](architecture.md) describes the design behind each of
 these.

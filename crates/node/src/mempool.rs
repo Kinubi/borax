@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use borax_core::crypto::{Hash, PublicKeyBytes};
 use borax_core::errors::TxError;
 use borax_core::genesis::ChainParams;
+use borax_core::models::block::{Block, BlockHeader};
 use borax_core::models::transaction::Transaction;
 use borax_core::state::State;
 use borax_network::wire::RejectReason;
@@ -103,6 +104,48 @@ impl Mempool {
     /// Transactions in the order a block should try them: highest fee first,
     /// but never a sender's later transaction before an earlier one.
     pub fn candidates(&self) -> Vec<Transaction> {
+        self.select(|_| true)
+    }
+
+    /// `max_block_bytes` excludes the network frame overhead.
+    pub(crate) fn candidates_for_frame(&self, max_block_bytes: usize) -> Vec<Transaction> {
+        let Some(tx) = self.transactions.values().next() else {
+            return Vec::new();
+        };
+        // Use existing fixed-width key and signature values for sizing only.
+        // Height and slot are postcard varints, so reserve their worst case.
+        let empty = Block {
+            header: BlockHeader {
+                height: u64::MAX,
+                slot: u64::MAX,
+                previous_hash: [0; 32],
+                validator: tx.sender,
+                body_root: [0; 32],
+                state_root: [0; 32],
+            },
+            signature: Some(tx.signature),
+            transactions: Vec::new(),
+        };
+        use borax_network::framing::encoded_len;
+        let mut remaining = max_block_bytes.saturating_sub(encoded_len(&empty));
+        let mut count = 0usize;
+        self.select(|tx| {
+            // The empty block already includes a one-byte vector length.
+            let next = count + 1;
+            let grows =
+                next.is_power_of_two() && next.trailing_zeros().is_multiple_of(7) && next > 1;
+            let Some(left) =
+                remaining.checked_sub(encoded_len(tx).saturating_add(usize::from(grows)))
+            else {
+                return false;
+            };
+            remaining = left;
+            count = next;
+            true
+        })
+    }
+
+    fn select(&self, mut fits: impl FnMut(&Transaction) -> bool) -> Vec<Transaction> {
         let mut queues: BTreeMap<PublicKeyBytes, Vec<&Transaction>> = BTreeMap::new();
         for ((sender, _), transaction) in &self.transactions {
             queues.entry(*sender).or_default().push(transaction);
@@ -113,7 +156,7 @@ impl Mempool {
             queue.reverse();
         }
 
-        let mut ordered = Vec::with_capacity(self.transactions.len());
+        let mut ordered = Vec::new();
         loop {
             let best = queues
                 .iter()
@@ -123,7 +166,12 @@ impl Mempool {
                 break;
             };
             if let Some(transaction) = queues.get_mut(&sender).and_then(Vec::pop) {
-                ordered.push(transaction.clone());
+                if fits(transaction) {
+                    ordered.push(transaction.clone());
+                } else {
+                    // Later nonces cannot execute without this transaction.
+                    queues.remove(&sender);
+                }
             }
         }
         ordered
@@ -206,6 +254,41 @@ mod tests {
                 identity
             })
             .collect()
+    }
+
+    #[test]
+    fn frame_skips_large_sender_without_blocking_smaller_transactions() {
+        let (params, mut state, sender) = setup();
+        let other = funded(&mut state, 1);
+        let stake = |who: &SoftwareIdentity, sequence, fee| {
+            Transaction::sign(
+                who,
+                params.chain_id,
+                TransactionData::Stake { amount: 10 },
+                sequence,
+                fee,
+            )
+            .unwrap()
+        };
+        let small = stake(&other[0], 0, 1);
+        let mut pool = Mempool::new(3);
+        for tx in [
+            transfer(&params, &sender, 0, 5),
+            stake(&sender, 1, 6),
+            small.clone(),
+        ] {
+            pool.transactions
+                .insert((tx.sender_bytes(), tx.sequence), tx);
+        }
+        let mut block = Genesis::development().block();
+        block.header.height = u64::MAX;
+        block.header.slot = u64::MAX;
+        block.signature = Some(small.signature);
+        block.transactions.push(small.clone());
+        let limit = postcard::to_allocvec(&block).unwrap().len();
+        assert_eq!(pool.candidates_for_frame(limit), [small]);
+        assert!(pool.candidates_for_frame(limit - 1).is_empty());
+        assert_eq!(pool.candidates_for_frame(usize::MAX), pool.candidates());
     }
 
     #[test]

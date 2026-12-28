@@ -19,6 +19,9 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::ops::Bound;
 
+use crate::chain::Chain;
+use crate::store::StoreError;
+
 use borax_core::crypto::{Identity, PeerId};
 use borax_network::discovery::{
     MAX_ADDRESSES_PER_RECORD, MAX_RECORDS_PER_RESPONSE, PeerAddress, PeerRecord,
@@ -31,8 +34,6 @@ const DIALS_PER_PASS: usize = 2;
 /// The wait before a node is dialled again doubles with each failure, up
 /// to this many doublings.
 const MAX_BACKOFF_DOUBLINGS: u8 = 6;
-/// How many misbehaving peers are remembered so they are not dialled again.
-const MAX_BLOCKED: usize = 256;
 /// Room allowed per record when sizing a response, on top of its addresses.
 const RECORD_OVERHEAD: usize = 160;
 
@@ -50,6 +51,7 @@ pub(crate) struct AddressBook {
     local_peer: PeerId,
     capacity: usize,
     entries: BTreeMap<PeerId, Entry>,
+    dirty: bool,
     blocked: BTreeSet<PeerId>,
     local_addresses: Vec<PeerAddress>,
     local_record: Option<PeerRecord>,
@@ -65,12 +67,54 @@ impl AddressBook {
             local_peer,
             capacity,
             entries: BTreeMap::new(),
+            dirty: false,
             blocked: BTreeSet::new(),
             local_addresses: Vec::new(),
             local_record: None,
             local_changed: false,
             cursor: None,
         }
+    }
+
+    /// Replay through normal admission, including signature and source checks.
+    /// Dial timers and failure counts are local to this run.
+    pub(crate) fn restore(&mut self, chain: &Chain) -> Result<(), StoreError> {
+        let Some(bytes) = chain.peer_cache()? else {
+            return Ok(());
+        };
+        let mut remaining = bytes.as_slice();
+        for _ in 0..self.capacity {
+            if remaining.is_empty() {
+                break;
+            }
+            let Ok(((source, record), rest)) =
+                postcard::take_from_bytes::<(PeerId, PeerRecord)>(remaining)
+            else {
+                // A damaged discovery cache should not prevent startup.
+                log::warn!("ignoring undecodable peer cache suffix");
+                break;
+            };
+            self.insert(source, record, |_| false);
+            remaining = rest;
+        }
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub(crate) fn persist(&mut self, chain: &mut Chain) -> Result<(), StoreError> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        for entry in self.entries.values() {
+            bytes.extend(
+                postcard::to_allocvec(&(entry.source, &entry.record))
+                    .map_err(|_| StoreError::Corrupt)?,
+            );
+        }
+        chain.save_peer_cache(&bytes)?;
+        self.dirty = false;
+        Ok(())
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -148,7 +192,9 @@ impl AddressBook {
         // A newer record without addresses means the node no longer
         // accepts connections.
         if record.addresses.is_empty() {
-            return self.entries.remove(&peer).is_some();
+            let removed = self.entries.remove(&peer).is_some();
+            self.dirty |= removed;
+            return removed;
         }
 
         if known.is_none() && self.entries.len() >= self.capacity {
@@ -164,6 +210,7 @@ impl AddressBook {
             };
         }
 
+        self.dirty = true;
         self.entries.insert(
             peer,
             Entry {
@@ -193,11 +240,12 @@ impl AddressBook {
 
     /// Forgets a peer that broke the rules and refuses to learn it again.
     pub(crate) fn block(&mut self, peer: PeerId) {
-        self.entries.remove(&peer);
-        if self.blocked.len() >= MAX_BLOCKED {
-            self.blocked.clear();
-        }
+        self.dirty |= self.entries.remove(&peer).is_some();
         self.blocked.insert(peer);
+    }
+
+    pub(crate) fn unblock(&mut self, peer: &PeerId) {
+        self.blocked.remove(peer);
     }
 
     /// Keys of the list in order, starting after the cursor and wrapping
@@ -280,6 +328,7 @@ impl AddressBook {
             // Still not connected after the last attempts: give up on it.
             if entry.failures >= MAX_DIAL_FAILURES {
                 self.entries.remove(&peer);
+                self.dirty = true;
                 continue;
             }
             let wait = interval_ms.saturating_mul(1 << entry.failures.min(MAX_BACKOFF_DOUBLINGS));
@@ -318,6 +367,61 @@ mod tests {
 
     const NOBODY: fn(&PeerId) -> bool = |_| false;
     const EVERYBODY: fn(&PeerId) -> bool = |_| true;
+
+    fn test_chain() -> Chain {
+        Chain::open(
+            &borax_core::genesis::Genesis::development(),
+            alloc::boxed::Box::new(crate::store::MemoryStore::new()),
+            crate::chain::ChainConfig {
+                snapshot_interval: 10,
+                block_retention: None,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn cache_rechecks_signatures_and_respects_reduced_capacity() {
+        let mut chain = test_chain();
+        let mut original = book(4);
+        for seed in 2..=4 {
+            original.insert(peer(seed), record(seed, 10), NOBODY);
+        }
+        original.entries.get_mut(&peer(2)).unwrap().record.sequence += 1;
+        original.persist(&mut chain).unwrap();
+        let mut restored = book(4);
+        restored.restore(&chain).unwrap();
+        assert_eq!(restored.len(), 2);
+        assert!(!restored.contains(&peer(2)));
+        original.block(peer(2));
+        original.persist(&mut chain).unwrap();
+        let mut smaller = book(1);
+        smaller.restore(&chain).unwrap();
+        assert_eq!(smaller.len(), 1);
+    }
+
+    #[test]
+    fn cache_restores_sources_and_tracks_only_record_changes() {
+        let mut chain = test_chain();
+        let mut original = book(4);
+        original.insert(peer(2), record(3, 10), NOBODY);
+        original.persist(&mut chain).unwrap();
+        let mut restored = book(4);
+        restored.restore(&chain).unwrap();
+        assert!(!restored.insert(peer(2), record(4, 10), NOBODY));
+        assert_eq!(
+            restored.dial_candidates(0, 1, 1, NOBODY),
+            record(3, 10).addresses
+        );
+        assert!(!restored.dirty);
+        restored.block(peer(3));
+        restored.persist(&mut chain).unwrap();
+        let mut empty = book(4);
+        empty.restore(&chain).unwrap();
+        assert_eq!(empty.len(), 0);
+        restored.unblock(&peer(3));
+        assert!(restored.insert(peer(2), record(3, 10), NOBODY));
+    }
 
     #[test]
     fn newer_records_replace_older_ones() {

@@ -168,11 +168,11 @@ request.
 ## Limits
 
 - The hello proves that a chain key and a transport identity belong to the
-  same party. It does not rate-limit or score peers. A peer that sends an
-  invalid block is disconnected by the node, but can reconnect.
+  same party. Pending handshakes count toward the transport connection
+  limit. Request rates, temporary bans and sync scores are node policies.
 - Frame sizes are bounded by what each side announces in its hello
   (64 KiB by default). A block that does not fit in a frame cannot be sent;
-  keep `max_block_transactions` in the chain parameters low enough.
+  producers budget against their local limit. Use compatible limits on all nodes.
 - Both drivers need `std` and Tokio. There is no transport for targets
   without them.
 
