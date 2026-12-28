@@ -16,6 +16,7 @@ use borax_network::driver::{NetworkCommand, NetworkEvent};
 use log::{debug, info, warn};
 
 use crate::engine::{NodeAction, NodeEngine, NodeInput, Notification};
+use crate::nodestats::NodeStats;
 
 /// The two things a node needs from its host besides storage and a network.
 pub trait Platform {
@@ -32,6 +33,7 @@ pub trait Platform {
 pub enum LocalCommand {
     /// Put a locally created transaction into the pool and gossip it.
     SubmitTransaction(Transaction),
+    GetStats(async_channel::Sender<NodeStats>),
     /// Stop the node. [`run`] returns `Ok(())`.
     Shutdown,
 }
@@ -149,6 +151,9 @@ pub async fn run<P: Platform>(
                 Wake::Network(None) => return Err(RunError::NetworkClosed),
                 Wake::Local(Some(LocalCommand::SubmitTransaction(transaction))) => {
                     break NodeInput::SubmitTransaction(transaction);
+                }
+                Wake::Local(Some(LocalCommand::GetStats(reply_tx))) => {
+                    let _ = reply_tx.try_send(engine.stats(platform.now_ms()));
                 }
                 Wake::Local(Some(LocalCommand::Shutdown)) => return Ok(()),
                 Wake::Local(None) => local_open = false,
