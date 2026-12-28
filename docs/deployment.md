@@ -352,6 +352,11 @@ and key storage.
 
 ## Checking that it works
 
+For local monitoring, add `--observability` to `borax-runtime run`.
+Probe `http://127.0.0.1:9090/health` for runner responsiveness and scrape
+`/metrics` with Prometheus. See the [monitoring guide](../examples/borax-runtime/README.md#monitoring).
+Check chain progress independently:
+
 ```sh
 borax-wallet --genesis genesis.json --node <address> status
 ```
@@ -400,8 +405,8 @@ networks. It has not been audited. In particular:
   signers on servers.
 - **Checkpoint trust is manual.** Without a trusted pin, new nodes need
   a peer with full history.
-- **There are no metrics or health endpoints.** Monitoring means reading
-  logs or polling `status`.
+- **Monitoring is unauthenticated.** Keep the optional HTTP listener on
+  loopback or behind an authenticated proxy.
 - **Peer discovery limits what one malicious peer can do, not what many
   can.** A node whose first contacts are all hostile can be kept from the
   honest network; give nodes more than one bootstrap address.

@@ -107,6 +107,12 @@ pub struct RunningNode {
     task: JoinHandle<Result<()>>,
 }
 
+pub(crate) async fn request_stats(commands: &Sender<LocalCommand>) -> Result<NodeStats> {
+    let (reply_tx, reply_rx) = async_channel::bounded(1);
+    commands.send(LocalCommand::GetStats(reply_tx)).await?;
+    Ok(reply_rx.recv().await?)
+}
+
 impl RunningNode {
     /// Asks the node to stop and waits until it has.
     pub async fn shutdown(self) -> Result<()> {
@@ -115,9 +121,7 @@ impl RunningNode {
     }
 
     pub async fn stats(&self) -> Result<NodeStats> {
-        let (reply_tx, reply_rx) = async_channel::bounded(1);
-        self.commands.send(LocalCommand::GetStats(reply_tx)).await?;
-        Ok(reply_rx.recv().await?)
+        request_stats(&self.commands).await
     }
 
     /// Waits until the node stops by itself, which it only does on error.
