@@ -50,6 +50,7 @@
 extern crate alloc;
 
 pub mod chain;
+pub mod consensus;
 pub mod crypto;
 pub mod errors;
 pub mod genesis;
