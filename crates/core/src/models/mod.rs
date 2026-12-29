@@ -3,3 +3,4 @@
 pub mod block;
 pub mod slashing;
 pub mod transaction;
+pub mod vote;

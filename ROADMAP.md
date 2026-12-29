@@ -53,6 +53,8 @@ hardware, build profile and workload. Use this baseline to set later budgets.
 
 ## Later milestones
 
+Start 0.4.0 with the [finality design workshop](docs/finality.md).
+
 | Release | Work | Evidence for completion |
 | --- | --- | --- |
 | **0.4.0 - Finality** | Specify safety, liveness and trust assumptions before implementing stake-weighted votes, quorum certificates, validator changes and improved epoch randomness. Decide how to handle offline validators. | Deterministic vectors and partition, restart and equivocation tests show no conflicting finalization under the stated assumptions. Verify checkpoint certificates from an explicit trust anchor. |
