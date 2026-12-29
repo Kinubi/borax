@@ -22,7 +22,7 @@ impl SigningGuard {
         let Some(previous) = self.previous_vote else {
             return Ok(SigningDecision::Allow);
         };
-        match vote.position().cmp(&previous.position()) {
+        match vote.position.cmp(&previous.position) {
             Ordering::Greater => Ok(SigningDecision::Allow),
             Ordering::Less => Err(SigningError::Regression),
             Ordering::Equal if vote.target == previous.target => Ok(SigningDecision::Replay),

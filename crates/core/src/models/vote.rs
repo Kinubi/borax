@@ -5,11 +5,17 @@ use serde::{Deserialize, Serialize};
 
 use alloc::vec::Vec;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Vote {
+/// Signing order is height, then round, then phase. The target is not part of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct VotePosition {
     pub height: u64,
     pub round: u64,
     pub phase: VotePhase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Vote {
+    pub position: VotePosition,
     pub target: VoteTarget,
 }
 
@@ -36,23 +42,27 @@ pub enum VoteTarget {
 impl Vote {
     pub fn new(height: u64, round: u64, phase: VotePhase, target: VoteTarget) -> Self {
         Self {
-            height,
-            round,
-            phase,
+            position: VotePosition {
+                height,
+                round,
+                phase,
+            },
             target,
         }
     }
+}
 
-    pub fn position(&self) -> (u64, u64, VotePhase) {
-        (self.height, self.round, self.phase)
+impl ToBytes for VotePosition {
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        self.height.write_bytes(out);
+        self.round.write_bytes(out);
+        self.phase.write_bytes(out);
     }
 }
 
 impl ToBytes for Vote {
     fn write_bytes(&self, out: &mut Vec<u8>) {
-        self.height.write_bytes(out);
-        self.round.write_bytes(out);
-        self.phase.write_bytes(out);
+        self.position.write_bytes(out);
         self.target.write_bytes(out);
     }
 }
@@ -138,12 +148,9 @@ mod tests {
         let mut signed = SignedVote::sign(vote, &[1; 32], &signer).unwrap();
         signed.verify(&[1; 32]).unwrap();
         for changed in [
-            Vote { height: 11, ..vote },
-            Vote { round: 3, ..vote },
-            Vote {
-                phase: VotePhase::Prevote,
-                ..vote
-            },
+            Vote::new(11, 2, VotePhase::Precommit, vote.target),
+            Vote::new(10, 3, VotePhase::Precommit, vote.target),
+            Vote::new(10, 2, VotePhase::Prevote, vote.target),
             Vote {
                 target: VoteTarget::Nil,
                 ..vote
