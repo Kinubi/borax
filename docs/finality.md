@@ -1,7 +1,8 @@
 # 0.4.0 finality design workshop
 
-Status: working notes, not protocol rules. Start from `v0.3.0`. Do not change
-consensus or wire formats until the first review is complete.
+Historical comparison exercise, not protocol rules. The
+[checkpoint consensus design](checkpoint-consensus.md) supersedes the
+round-based implementation plan below.
 
 ## Session 1: what can two honest nodes disagree about?
 

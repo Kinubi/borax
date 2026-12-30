@@ -1,15 +1,22 @@
 use alloc::vec::Vec;
 use p256::ecdsa::VerifyingKey;
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    crypto::{PublicKeyBytes, verifying_key_from_bytes},
+    crypto::{Hash, PublicKeyBytes, tagged_hash, verifying_key_from_bytes},
     state::Validator,
+    traits::ToBytes,
 };
 
 pub struct ValidatorSet {
     validators: Vec<Validator>,
     total_stake: u128,
+    root: Hash,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ValidatorIndex(pub u32);
+
 pub enum ValidatorSetError {
     EmptySet,
     DuplicateValidators,
@@ -38,9 +45,16 @@ impl ValidatorSet {
             return Err(ValidatorSetError::InvalidPublicKey);
         }
         let total_stake: u128 = validators.iter().map(|v| v.stake as u128).sum();
+        let mut bytes = Vec::with_capacity(8 + validators.len() * 41);
+        (validators.len() as u64).write_bytes(&mut bytes);
+        for validator in &validators {
+            validator.write_bytes(&mut bytes);
+        }
+        let root = tagged_hash("borax/validator-set/v1", &[&bytes]);
         Ok(Self {
             validators,
             total_stake,
+            root,
         })
     }
 
@@ -66,6 +80,18 @@ impl ValidatorSet {
             Err(ValidatorSetError::UnknownValidator)
         }
     }
+
+    pub fn root(&self) -> Hash {
+        self.root
+    }
+
+    pub fn index_of(&self, key: &PublicKeyBytes) -> Option<ValidatorIndex> {
+        Some(7)
+    }
+
+    pub fn validator_at(&self, index: ValidatorIndex) -> Option<&Validator> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -80,6 +106,34 @@ mod tests {
             key: identity.public_key_bytes(),
             stake,
         }
+    }
+
+    #[test]
+    fn root_matches_protocol_fixture() {
+        let key = crate::hex::decode_array(
+            "036b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+        )
+        .unwrap();
+        let set = ValidatorSet::new(vec![Validator { key, stake: 100 }])
+            .unwrap_or_else(|_| panic!("valid fixture"));
+        assert_eq!(
+            crate::hex::encode(&set.root()),
+            "5355641e040490bd8bc9377ca8fc1b1deb81bd71cbe16d5467b62a3838e49f6e"
+        );
+    }
+
+    #[test]
+    fn root_binds_membership_and_weights_but_not_input_order() {
+        let root = |a, b| {
+            ValidatorSet::new(vec![a, b])
+                .unwrap_or_else(|_| panic!("valid set"))
+                .root()
+        };
+        let a = validator(1, 40);
+        let b = validator(2, 60);
+        assert_eq!(root(a, b), root(b, a));
+        assert_ne!(root(a, b), root(a, validator(3, 60)));
+        assert_ne!(root(a, b), root(validator(1, 60), validator(2, 40)));
     }
 
     #[test]

@@ -53,7 +53,7 @@ hardware, build profile and workload. Use this baseline to set later budgets.
 
 ## Later milestones
 
-Start 0.4.0 with the [finality design workshop](docs/finality.md).
+Start 0.4.0 with the [checkpoint consensus design](docs/checkpoint-consensus.md).
 
 | Release | Work | Evidence for completion |
 | --- | --- | --- |
