@@ -54,6 +54,13 @@ pub struct Validator {
     pub stake: u64,
 }
 
+impl ToBytes for Validator {
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.key);
+        self.stake.write_bytes(out);
+    }
+}
+
 /// The complete ledger after some block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
@@ -359,8 +366,7 @@ impl State {
         self.epoch_seed.write_bytes(out);
         (self.validators.len() as u64).write_bytes(out);
         for validator in &self.validators {
-            out.extend_from_slice(&validator.key);
-            validator.stake.write_bytes(out);
+            validator.write_bytes(out);
         }
     }
 }

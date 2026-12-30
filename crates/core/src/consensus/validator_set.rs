@@ -1,5 +1,4 @@
 use alloc::vec::Vec;
-use p256::ecdsa::VerifyingKey;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -17,21 +16,31 @@ pub struct ValidatorSet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ValidatorIndex(pub u32);
 
+impl ToBytes for ValidatorIndex {
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        self.0.write_bytes(out);
+    }
+}
+
 pub enum ValidatorSetError {
     EmptySet,
     DuplicateValidators,
     ZeroStakeValidators,
     InvalidPublicKey,
-    UnknownValidator,
+    TooManyValidators,
 }
 
 impl ValidatorSet {
     pub fn new(mut validators: Vec<Validator>) -> Result<Self, ValidatorSetError> {
-        validators.sort_unstable_by_key(|v| v.key);
         if validators.is_empty() {
             return Err(ValidatorSetError::EmptySet);
         }
 
+        if u32::try_from(validators.len() - 1).is_err() {
+            return Err(ValidatorSetError::TooManyValidators);
+        }
+
+        validators.sort_unstable_by_key(|v| v.key);
         if validators.windows(2).any(|pair| pair[0].key == pair[1].key) {
             return Err(ValidatorSetError::DuplicateValidators);
         }
@@ -63,22 +72,8 @@ impl ValidatorSet {
     }
 
     pub fn stake_of(&self, key: &PublicKeyBytes) -> Option<u64> {
-        self.validators
-            .binary_search_by_key(key, |v| v.key)
-            .ok()
-            .map(|index| self.validators[index].stake)
-    }
-
-    pub fn check_validator(&self, verifying_key: VerifyingKey) -> Result<(), ValidatorSetError> {
-        if self
-            .validators
-            .iter()
-            .any(|v| verifying_key_from_bytes(&v.key).unwrap() == verifying_key)
-        {
-            return Ok(());
-        } else {
-            Err(ValidatorSetError::UnknownValidator)
-        }
+        let index = self.index_of(key)?;
+        Some(self.validator_at(index)?.stake)
     }
 
     pub fn root(&self) -> Hash {
@@ -86,11 +81,15 @@ impl ValidatorSet {
     }
 
     pub fn index_of(&self, key: &PublicKeyBytes) -> Option<ValidatorIndex> {
-        Some(7)
+        self.validators
+            .binary_search_by_key(key, |v| v.key)
+            .ok()
+            .and_then(|index| u32::try_from(index).ok())
+            .map(ValidatorIndex)
     }
 
     pub fn validator_at(&self, index: ValidatorIndex) -> Option<&Validator> {
-        None
+        self.validators.get(usize::try_from(index.0).ok()?)
     }
 }
 
@@ -106,6 +105,29 @@ mod tests {
             key: identity.public_key_bytes(),
             stake,
         }
+    }
+
+    #[test]
+    fn indices_follow_key_order_and_reject_missing_entries() {
+        let mut entries = [validator(1, 40), validator(2, 60)];
+        entries.sort_unstable_by_key(|v| v.key);
+        let set =
+            ValidatorSet::new(vec![entries[1], entries[0]]).unwrap_or_else(|_| panic!("valid set"));
+        for (index, entry) in [ValidatorIndex(0), ValidatorIndex(1)]
+            .into_iter()
+            .zip(&entries)
+        {
+            assert_eq!(set.index_of(&entry.key), Some(index));
+            assert_eq!(set.validator_at(index), Some(entry));
+        }
+        assert_eq!(set.index_of(&validator(3, 10).key), None);
+        assert_eq!(set.validator_at(ValidatorIndex(2)), None);
+        assert_eq!(set.validator_at(ValidatorIndex(u32::MAX)), None);
+    }
+
+    #[test]
+    fn index_encoding_is_four_bytes_big_endian() {
+        assert_eq!(ValidatorIndex(0x0001_0203).to_bytes(), [0, 1, 2, 3]);
     }
 
     #[test]

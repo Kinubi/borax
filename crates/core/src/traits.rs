@@ -8,10 +8,8 @@
 
 use alloc::vec::Vec;
 
-use crate::consensus::validator_set::ValidatorIndex;
 use crate::crypto::{VerifyingKey, verifying_key_to_bytes};
 use crate::errors::DecodeError;
-use crate::state::Validator;
 
 /// Converts a value into its canonical bytes.
 pub trait ToBytes {
@@ -50,19 +48,6 @@ impl ToBytes for [u8; 32] {
 impl ToBytes for VerifyingKey {
     fn write_bytes(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&verifying_key_to_bytes(self));
-    }
-}
-
-impl ToBytes for Validator {
-    fn write_bytes(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.key);
-        self.stake.write_bytes(out);
-    }
-}
-
-impl ToBytes for ValidatorIndex {
-    fn write_bytes(&self, out: &mut Vec<u8>) {
-        self.0.write_bytes(out);
     }
 }
 
