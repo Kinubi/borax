@@ -1,4 +1,5 @@
 use alloc::vec::Vec;
+use p256::ecdsa::VerifyingKey;
 
 use crate::{
     crypto::{PublicKeyBytes, verifying_key_from_bytes},
@@ -14,6 +15,7 @@ pub enum ValidatorSetError {
     DuplicateValidators,
     ZeroStakeValidators,
     InvalidPublicKey,
+    UnknownValidator,
 }
 
 impl ValidatorSet {
@@ -51,6 +53,18 @@ impl ValidatorSet {
             .binary_search_by_key(key, |v| v.key)
             .ok()
             .map(|index| self.validators[index].stake)
+    }
+
+    pub fn check_validator(&self, verifying_key: VerifyingKey) -> Result<(), ValidatorSetError> {
+        if self
+            .validators
+            .iter()
+            .any(|v| verifying_key_from_bytes(&v.key).unwrap() == verifying_key)
+        {
+            return Ok(());
+        } else {
+            Err(ValidatorSetError::UnknownValidator)
+        }
     }
 }
 
