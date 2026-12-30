@@ -102,7 +102,9 @@ mod tests {
         let validators = [(1, 60), (2, 10), (3, 20)]
             .into_iter()
             .map(|(seed, stake)| Validator {
-                key: SoftwareIdentity::from_bytes(&[seed; 32]).unwrap().public_key_bytes(),
+                key: SoftwareIdentity::from_bytes(&[seed; 32])
+                    .unwrap()
+                    .public_key_bytes(),
                 stake,
             })
             .collect();
@@ -133,7 +135,10 @@ mod tests {
         let first = signed(1, VoteTarget::Nil);
         let other = signed(1, VoteTarget::Block([3; 32]));
         assert!(set.insert(first.clone()).is_ok());
-        assert!(matches!(set.insert(first.clone()), Err(VoteError::Duplicate)));
+        assert!(matches!(
+            set.insert(first.clone()),
+            Err(VoteError::Duplicate)
+        ));
         assert!(matches!(
             set.insert(other.clone()),
             Err(VoteError::Equivocation(a, b)) if a == first && b == other
@@ -145,7 +150,10 @@ mod tests {
     #[test]
     fn unknown_and_out_of_position_votes_do_not_count() {
         let mut set = vote_set();
-        assert!(matches!(set.insert(signed(4, VoteTarget::Nil)), Err(VoteError::UnknownValidator)));
+        assert!(matches!(
+            set.insert(signed(4, VoteTarget::Nil)),
+            Err(VoteError::UnknownValidator)
+        ));
         let signer = SoftwareIdentity::from_bytes(&[1; 32]).unwrap();
         for vote in [
             Vote::new(11, 2, VotePhase::Prevote, VoteTarget::Nil),
@@ -153,7 +161,10 @@ mod tests {
             Vote::new(10, 2, VotePhase::Precommit, VoteTarget::Nil),
         ] {
             let signed = SignedVote::sign(vote, &[1; 32], &signer).unwrap();
-            assert!(matches!(set.insert(signed), Err(VoteError::IncorrectVotingPosition)));
+            assert!(matches!(
+                set.insert(signed),
+                Err(VoteError::IncorrectVotingPosition)
+            ));
         }
         assert!(set.votes.is_empty());
     }
