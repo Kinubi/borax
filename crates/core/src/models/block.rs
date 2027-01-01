@@ -7,7 +7,7 @@ use crate::crypto::{Hash, Identity, Signature, Verifier, VerifyingKey, tagged_ha
 use crate::errors::{BlockError, CryptoError};
 use crate::merkle::merkle_root;
 use crate::models::transaction::Transaction;
-use crate::traits::{FromBytes, ToBytes};
+use crate::traits::ToBytes;
 
 /// The part of a block that is hashed and signed.
 ///

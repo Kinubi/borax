@@ -75,6 +75,10 @@ impl CheckpointLink {
     pub fn target(&self) -> Checkpoint {
         self.target
     }
+
+    pub fn surrounds(&self, other: &Self) -> bool {
+        self.source.epoch() < other.source.epoch() && self.target.epoch() > other.target.epoch()
+    }
 }
 
 #[derive(Deserialize)]
