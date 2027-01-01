@@ -28,6 +28,7 @@ pub enum ValidatorSetError {
     ZeroStakeValidators,
     InvalidPublicKey,
     TooManyValidators,
+    InvalidIndex,
 }
 
 impl ValidatorSet {
