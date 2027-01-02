@@ -2,10 +2,19 @@
 //! Only records are persisted, never the live guard, backend or private key.
 
 use crate::store::StoreError;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use borax_core::{
-    crypto::{VerifyingKey, tagged_hash},
-    models::attestation::{Attestation, AttestationSigningContext, SignedAttestation},
+    consensus::{
+        attestation_guard::{
+            AttestationDecision, AttestationError as GuardError, AttestationGuard,
+        },
+        validator_set::ValidatorSet,
+    },
+    crypto::{Identity, VerifyingKey, tagged_hash, verifying_key_to_bytes},
+    genesis::ChainParams,
+    models::attestation::{
+        Attestation, AttestationError, AttestationSigningContext, SignedAttestation,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,13 +66,311 @@ impl SigningRecord {
     }
 }
 
+/// A single owner for a fixed signing context. Chain ancestry and justification
+/// must be checked by the caller before proposing an attestation.
+pub struct SigningJournal<S, B> {
+    storage: B,
+    validator: VerifyingKey,
+    context: AttestationSigningContext,
+    state: S,
+}
+
+pub struct Ready {
+    latest: Option<SignedAttestation>,
+}
+
+pub struct Reserved {
+    guard: AttestationGuard,
+}
+
+pub enum TransitionError<S, B> {
+    Rejected(Box<SigningJournal<S, B>>, Rejection),
+    Recover(B, StoreError),
+}
+
+pub enum Rejection {
+    Guard(GuardError),
+    Attestation(AttestationError),
+    WrongIdentity,
+    WrongElectorate,
+    Encoding(postcard::Error),
+}
+
+pub enum Reservation<B> {
+    Replay(SigningJournal<Ready, B>),
+    Pending(SigningJournal<Reserved, B>),
+}
+
+impl<S, B: JournalStore> SigningJournal<S, B> {
+    fn persist<T>(
+        mut self,
+        decision: Decision,
+        state: T,
+    ) -> Result<SigningJournal<T, B>, TransitionError<S, B>> {
+        let record = SigningRecord {
+            validator: self.validator,
+            context: self.context,
+            decision,
+        };
+        let bytes = match record.encode() {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                return Err(TransitionError::Rejected(
+                    Box::new(self),
+                    Rejection::Encoding(e),
+                ));
+            }
+        };
+        if let Err(e) = self.storage.replace(&bytes) {
+            return Err(TransitionError::Recover(self.storage, e));
+        }
+        Ok(SigningJournal {
+            storage: self.storage,
+            validator: self.validator,
+            context: self.context,
+            state,
+        })
+    }
+}
+
+impl<B: JournalStore> SigningJournal<Ready, B> {
+    /// Only for a newly provisioned key with no prior signing history.
+    /// Never use this to reopen an existing validator after a restart.
+    pub fn provision(
+        storage: B,
+        validator: VerifyingKey,
+        context: AttestationSigningContext,
+    ) -> Result<Self, (B, ProvisionError)> {
+        match storage.load() {
+            Ok(None) => Ok(Self {
+                storage,
+                validator,
+                context,
+                state: Ready { latest: None },
+            }),
+            Ok(Some(_)) => Err((storage, ProvisionError::ExistingHistory)),
+            Err(e) => Err((storage, ProvisionError::Storage(e))),
+        }
+    }
+
+    pub fn latest(&self) -> Option<&SignedAttestation> {
+        self.state.latest.as_ref()
+    }
+
+    /// Requires validated chain parameters and the authoritative fixed electorate.
+    pub fn reserve(
+        self,
+        proposal: Attestation,
+        params: &ChainParams,
+        validators: &ValidatorSet,
+    ) -> Result<Reservation<B>, TransitionError<Ready, B>> {
+        if validators.root() != self.context.validator_set_root()
+            || validators
+                .index_of(&verifying_key_to_bytes(&self.validator))
+                .is_none()
+        {
+            return Err(TransitionError::Rejected(
+                Box::new(self),
+                Rejection::WrongElectorate,
+            ));
+        }
+        if let Err(e) = proposal.validate_params(params) {
+            return Err(TransitionError::Rejected(
+                Box::new(self),
+                Rejection::Attestation(e),
+            ));
+        }
+        let guard = if let Some(latest) = self.latest() {
+            let mut guard = AttestationGuard::record(latest.attestation());
+            match guard.try_record(&proposal) {
+                Ok(AttestationDecision::Replay) => return Ok(Reservation::Replay(self)),
+                Ok(AttestationDecision::Allow) => guard,
+                Err(e) => {
+                    return Err(TransitionError::Rejected(
+                        Box::new(self),
+                        Rejection::Guard(e),
+                    ));
+                }
+            }
+        } else {
+            AttestationGuard::record(proposal)
+        };
+        self.persist(Decision::Reserved(proposal), Reserved { guard })
+            .map(Reservation::Pending)
+    }
+}
+
+pub enum ProvisionError {
+    ExistingHistory,
+    Storage(StoreError),
+}
+
+impl<B: JournalStore> SigningJournal<Reserved, B> {
+    /// A failed signer can retry only this reservation. Never expose an
+    /// uncommitted signature, even when the storage outcome is uncertain.
+    pub fn sign_and_commit(
+        self,
+        identity: &dyn Identity,
+        validators: &ValidatorSet,
+    ) -> Result<SigningJournal<Ready, B>, TransitionError<Reserved, B>> {
+        if identity.verifying_key() != self.validator {
+            return Err(TransitionError::Rejected(
+                Box::new(self),
+                Rejection::WrongIdentity,
+            ));
+        }
+        if validators.root() != self.context.validator_set_root() {
+            return Err(TransitionError::Rejected(
+                Box::new(self),
+                Rejection::WrongElectorate,
+            ));
+        }
+        let signed = match SignedAttestation::sign(
+            self.state.guard.previous(),
+            identity,
+            validators,
+            self.context.genesis_hash(),
+            self.context.fork_version(),
+        ) {
+            Ok(signed) => signed,
+            Err(e) => {
+                return Err(TransitionError::Rejected(
+                    Box::new(self),
+                    Rejection::Attestation(e),
+                ));
+            }
+        };
+        self.persist(
+            Decision::Signed(signed),
+            Ready {
+                latest: Some(signed),
+            },
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use borax_core::{
-        crypto::{Identity, SoftwareIdentity},
+        crypto::SoftwareIdentity,
+        genesis::Genesis,
         models::checkpoint::{Checkpoint, CheckpointLink},
+        state::Validator,
     };
+
+    #[derive(Default)]
+    struct MemoryJournal {
+        bytes: Option<Vec<u8>>,
+        writes: usize,
+        fail_after: Option<usize>,
+    }
+
+    impl JournalStore for MemoryJournal {
+        fn load(&self) -> Result<Option<Vec<u8>>, StoreError> {
+            Ok(self.bytes.clone())
+        }
+
+        fn replace(&mut self, record: &[u8]) -> Result<(), StoreError> {
+            self.bytes = Some(record.to_vec());
+            self.writes += 1;
+            if self.fail_after == Some(self.writes) {
+                return Err(StoreError::Backend);
+            }
+            Ok(())
+        }
+    }
+
+    fn fixture(
+        fail_after: Option<usize>,
+    ) -> (
+        SigningJournal<Ready, MemoryJournal>,
+        SoftwareIdentity,
+        ValidatorSet,
+        Attestation,
+    ) {
+        let signer = SoftwareIdentity::from_bytes(&[1; 32]).unwrap();
+        let validators = ValidatorSet::new(alloc::vec![Validator {
+            key: signer.public_key_bytes(),
+            stake: 1
+        }])
+        .unwrap_or_else(|_| panic!("valid set"));
+        let context = AttestationSigningContext::new([4; 32], 1, validators.root());
+        let storage = MemoryJournal {
+            fail_after,
+            ..Default::default()
+        };
+        let journal = SigningJournal::provision(storage, signer.verifying_key(), context)
+            .unwrap_or_else(|_| panic!("fresh storage"));
+        let link =
+            CheckpointLink::new(Checkpoint::new(1, [2; 32]), Checkpoint::new(2, [3; 32])).unwrap();
+        (
+            journal,
+            signer,
+            validators,
+            Attestation::new(link, 65, [6; 32]),
+        )
+    }
+
+    #[test]
+    fn only_committed_votes_replay_and_rejections_preserve_history() {
+        let (journal, signer, set, vote) = fixture(None);
+        let params = Genesis::development().params;
+        let Ok(Reservation::Pending(pending)) = journal.reserve(vote, &params, &set) else {
+            panic!()
+        };
+        let other = SoftwareIdentity::from_bytes(&[2; 32]).unwrap();
+        let Err(TransitionError::Rejected(pending, Rejection::WrongIdentity)) =
+            pending.sign_and_commit(&other, &set)
+        else {
+            panic!()
+        };
+        let Ok(ready) = pending.sign_and_commit(&signer, &set) else {
+            panic!()
+        };
+        let conflict = Attestation::new(vote.link(), vote.slot(), [9; 32]);
+        let Err(TransitionError::Rejected(ready, Rejection::Guard(GuardError::DoubleVote))) =
+            ready.reserve(conflict, &params, &set)
+        else {
+            panic!()
+        };
+        let Ok(Reservation::Replay(ready)) = ready.reserve(vote, &params, &set) else {
+            panic!()
+        };
+        assert!(ready.latest().unwrap().verify(&set, [4; 32], 1).is_ok());
+        assert_eq!(ready.storage.writes, 2);
+    }
+
+    #[test]
+    fn lost_acknowledgement_returns_only_storage() {
+        for write in [1, 2] {
+            let (journal, signer, set, vote) = fixture(Some(write));
+            let result = journal.reserve(vote, &Genesis::development().params, &set);
+            let storage = match result {
+                Err(TransitionError::Recover(storage, StoreError::Backend)) if write == 1 => {
+                    storage
+                }
+                Ok(Reservation::Pending(pending)) if write == 2 => {
+                    let Err(TransitionError::Recover(storage, StoreError::Backend)) =
+                        pending.sign_and_commit(&signer, &set)
+                    else {
+                        panic!()
+                    };
+                    storage
+                }
+                _ => panic!("expected uncertain write"),
+            };
+            let record = SigningRecord::decode(storage.bytes.as_ref().unwrap()).unwrap();
+            assert!(matches!(
+                (write, record.decision),
+                (1, Decision::Reserved(_)) | (2, Decision::Signed(_))
+            ));
+            assert!(matches!(
+                SigningJournal::provision(storage, signer.verifying_key(), record.context),
+                Err((_, ProvisionError::ExistingHistory))
+            ));
+        }
+    }
 
     #[test]
     fn reservation_survives_round_trip_but_not_corruption() {
