@@ -6,14 +6,98 @@
 //! so each one is stored under a short digest of itself, and the full key
 //! is kept in front of the value to detect the rare collision.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 use borax_core::crypto::sha256;
 use borax_core::hex;
+use borax_node::signing_journal::JournalStore;
 use borax_node::store::{Column, KeyValueStore, StoreError};
 use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
+use esp_idf_svc::{handle::RawHandle, sys};
 
 const NAMESPACE: &str = "borax_chain";
+
+const FREE: u8 = 0;
+const OPEN: u8 = 1;
+const UNCERTAIN: u8 = 2;
+static JOURNAL: AtomicU8 = AtomicU8::new(FREE);
+
+/// One validator per device. Never erase the partition to recover signing history.
+/// After an uncertain write, reboot to let NVS reconcile its on-flash blob versions.
+pub struct NvsJournal {
+    nvs: EspNvs<NvsDefault>,
+}
+
+impl NvsJournal {
+    const KEY: &std::ffi::CStr = c"record";
+
+    pub fn open(partition: EspDefaultNvsPartition) -> Result<Self, StoreError> {
+        JOURNAL
+            .compare_exchange(FREE, OPEN, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| {
+                log::error!("Signing journal already open or awaiting reboot");
+                StoreError::Backend
+            })?;
+        match EspNvs::new(partition, "borax_signing", true) {
+            Ok(nvs) => Ok(Self { nvs }),
+            Err(error) => {
+                JOURNAL.store(FREE, Ordering::Release);
+                Err(failed(error))
+            }
+        }
+    }
+}
+
+impl Drop for NvsJournal {
+    fn drop(&mut self) {
+        // Never clear an uncertain write by dropping and reopening the handle.
+        let _ = JOURNAL.compare_exchange(OPEN, FREE, Ordering::Release, Ordering::Relaxed);
+    }
+}
+
+impl JournalStore for NvsJournal {
+    fn load(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        if JOURNAL.load(Ordering::Acquire) != OPEN {
+            return Err(StoreError::Backend);
+        }
+        let key = Self::KEY.to_str().expect("ASCII journal key");
+        let Some(len) = self.nvs.blob_len(key).map_err(failed)? else {
+            return Ok(None);
+        };
+        let mut bytes = vec![0; len];
+        let read = self.nvs.get_blob(key, &mut bytes).map_err(failed)?;
+        if read.map(|data| data.len()) != Some(len) {
+            return Err(StoreError::Corrupt);
+        }
+        Ok(Some(bytes))
+    }
+
+    fn replace(&mut self, record: &[u8]) -> Result<(), StoreError> {
+        if JOURNAL.load(Ordering::Acquire) != OPEN {
+            return Err(StoreError::Backend);
+        }
+        // EspNvs::set_blob erases first. Native NVS writes the new blob index
+        // before retiring the old version. Keep the lease poisoned on error.
+        JOURNAL.store(UNCERTAIN, Ordering::Release);
+        let key = Self::KEY;
+        let handle = self.nvs.handle();
+        // SAFETY: the journal owns the open handle; key and record remain live
+        // throughout the synchronous calls and the slice supplies its exact size.
+        unsafe {
+            sys::esp!(sys::nvs_set_blob(
+                handle,
+                key.as_ptr(),
+                record.as_ptr().cast(),
+                record.len()
+            ))
+            .map_err(failed)?;
+            sys::esp!(sys::nvs_commit(handle)).map_err(failed)?;
+        }
+        JOURNAL.store(OPEN, Ordering::Release);
+        Ok(())
+    }
+}
+
 static WRITTEN_BYTES: AtomicUsize = AtomicUsize::new(0);
 static SKIPPED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
