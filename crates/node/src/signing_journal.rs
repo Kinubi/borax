@@ -352,6 +352,7 @@ mod tests {
     struct MemoryJournal {
         bytes: Option<Vec<u8>>,
         writes: usize,
+        fail_before: Option<usize>,
         fail_after: Option<usize>,
     }
 
@@ -361,8 +362,11 @@ mod tests {
         }
 
         fn replace(&mut self, record: &[u8]) -> Result<(), StoreError> {
-            self.bytes = Some(record.to_vec());
             self.writes += 1;
+            if self.fail_before == Some(self.writes) {
+                return Err(StoreError::Backend);
+            }
+            self.bytes = Some(record.to_vec());
             if self.fail_after == Some(self.writes) {
                 return Err(StoreError::Backend);
             }
@@ -399,6 +403,82 @@ mod tests {
             validators,
             Attestation::new(link, 65, [6; 32]),
         )
+    }
+
+    #[test]
+    fn failed_completion_keeps_reservation_and_failed_advance_keeps_signed_history() {
+        let (mut journal, signer, set, vote) = fixture(None);
+        let context = journal.context;
+        let params = Genesis::development().params;
+        journal.storage.fail_before = Some(2);
+        let Ok(Reservation::Pending(pending)) = journal.reserve(vote, &params, &set) else {
+            panic!("expected reservation")
+        };
+        let Err(TransitionError::Recover(storage, StoreError::Backend)) =
+            pending.sign_and_commit(&signer, &set)
+        else {
+            panic!("expected failed completion")
+        };
+        let Ok(Recovered::Pending(pending)) =
+            Recovered::open(storage, signer.verifying_key(), context, &set, &params)
+        else {
+            panic!("only the reservation should survive")
+        };
+        let Ok(mut ready) = pending.sign_and_commit(&signer, &set) else {
+            panic!("retry failed")
+        };
+        let signed = *ready.latest().unwrap();
+        assert_eq!(signed.attestation(), vote);
+        ready.storage.fail_before = Some(4);
+        let link = CheckpointLink::new(vote.link().target(), Checkpoint::new(3, [7; 32])).unwrap();
+        let next = Attestation::new(link, 97, [8; 32]);
+        let Err(TransitionError::Recover(storage, StoreError::Backend)) =
+            ready.reserve(next, &params, &set)
+        else {
+            panic!("expected failed reservation")
+        };
+        let Ok(Recovered::Ready(ready)) =
+            Recovered::open(storage, signer.verifying_key(), context, &set, &params)
+        else {
+            panic!("expected prior signed history")
+        };
+        assert_eq!(ready.latest(), Some(&signed));
+        assert!(matches!(
+            ready.reserve(next, &params, &set),
+            Ok(Reservation::Pending(_))
+        ));
+    }
+
+    #[test]
+    fn signer_failure_leaves_only_the_original_reservation() {
+        use borax_core::{crypto::Signature, errors::CryptoError};
+        struct Offline(VerifyingKey);
+        impl Identity for Offline {
+            fn verifying_key(&self) -> VerifyingKey {
+                self.0
+            }
+            fn sign(&self, _: &[u8]) -> Result<Signature, CryptoError> {
+                Err(CryptoError::SigningFailed)
+            }
+        }
+        let (journal, signer, set, vote) = fixture(None);
+        let Ok(Reservation::Pending(pending)) =
+            journal.reserve(vote, &Genesis::development().params, &set)
+        else {
+            panic!("expected reservation")
+        };
+        let Err(TransitionError::Rejected(
+            pending,
+            Rejection::Attestation(AttestationError::SigningFailed(CryptoError::SigningFailed)),
+        )) = pending.sign_and_commit(&Offline(signer.verifying_key()), &set)
+        else {
+            panic!("expected signer failure")
+        };
+        assert_eq!(pending.storage.writes, 1);
+        let Ok(ready) = pending.sign_and_commit(&signer, &set) else {
+            panic!("retry failed")
+        };
+        assert_eq!(ready.latest().unwrap().attestation(), vote);
     }
 
     #[test]

@@ -104,6 +104,100 @@ mod tests {
     use super::*;
 
     #[test]
+    fn signing_journal_survives_process_exit() {
+        use borax_core::{
+            consensus::validator_set::ValidatorSet,
+            crypto::{Identity, SoftwareIdentity},
+            genesis::Genesis,
+            models::{
+                attestation::{Attestation, AttestationSigningContext},
+                checkpoint::{Checkpoint, CheckpointLink},
+            },
+            state::Validator,
+        };
+        use borax_node::signing_journal::{Recovered, Reservation, SigningJournal};
+        use std::process::Command;
+
+        const CHILD_DIR: &str = "BORAX_TEST_SIGNING_CHILD_DIR";
+        let signer = SoftwareIdentity::from_bytes(&[1; 32]).unwrap();
+        let set = ValidatorSet::new(vec![Validator {
+            key: signer.public_key_bytes(),
+            stake: 1,
+        }])
+        .unwrap_or_else(|_| panic!("valid electorate"));
+        let context = AttestationSigningContext::new([4; 32], 1, set.root());
+        let params = Genesis::development().params;
+        let link =
+            CheckpointLink::new(Checkpoint::new(1, [2; 32]), Checkpoint::new(2, [3; 32])).unwrap();
+        let vote = Attestation::new(link, 65, [6; 32]);
+        let open = |path: &Path| {
+            Recovered::open(
+                SledJournal::open(path).unwrap(),
+                signer.verifying_key(),
+                context,
+                &set,
+                &params,
+            )
+        };
+
+        if let Some(path) = std::env::var_os(CHILD_DIR) {
+            let path = Path::new(&path);
+            if std::env::var_os("BORAX_TEST_SIGNING_COMPLETE").is_some() {
+                let Ok(Recovered::Pending(pending)) = open(path) else {
+                    panic!("missing reservation")
+                };
+                let Ok(_ready) = pending.sign_and_commit(&signer, &set) else {
+                    panic!("commit failed")
+                };
+                std::process::exit(42);
+            }
+            let Ok(journal) = SigningJournal::provision(
+                SledJournal::open(path).unwrap(),
+                signer.verifying_key(),
+                context,
+            ) else {
+                panic!("provision failed")
+            };
+            let Ok(Reservation::Pending(_pending)) = journal.reserve(vote, &params, &set) else {
+                panic!("reserve failed")
+            };
+            // Bypass Drop, including sled's normal close path.
+            std::process::exit(41);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        for code in [41, 42] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "store::tests::signing_journal_survives_process_exit",
+                ])
+                .env(CHILD_DIR, dir.path());
+            if code == 42 {
+                child.env("BORAX_TEST_SIGNING_COMPLETE", "1");
+            }
+            assert_eq!(child.status().unwrap().code(), Some(code));
+        }
+        let Ok(Recovered::Ready(ready)) = open(dir.path()) else {
+            panic!("missing signed vote")
+        };
+        let signed = ready.latest().unwrap();
+        assert_eq!(signed.attestation(), vote);
+        assert!(signed.verify(&set, [4; 32], 1).is_ok());
+        let conflict = Attestation::new(link, 65, [9; 32]);
+        assert!(matches!(
+            ready.reserve(conflict, &params, &set),
+            Err(borax_node::signing_journal::TransitionError::Rejected(
+                _,
+                borax_node::signing_journal::Rejection::Guard(
+                    borax_core::consensus::attestation_guard::AttestationError::DoubleVote
+                )
+            ))
+        ));
+    }
+
+    #[test]
     fn signing_journal_excludes_other_writers_and_reopens_latest_record() {
         let dir = tempfile::tempdir().unwrap();
         let mut journal = SledJournal::open(dir.path()).unwrap();
