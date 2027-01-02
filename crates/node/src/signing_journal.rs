@@ -1,8 +1,13 @@
 //! Local signing history for the checkpoint consensus prototype.
 //! Only records are persisted, never the live guard, backend or private key.
 
-use crate::store::StoreError;
+use crate::{
+    attestation_validation::{Dependency, InvalidVote, Validation},
+    chain::Chain,
+    store::StoreError,
+};
 use alloc::{boxed::Box, vec::Vec};
+use borax_core::models::checkpoint::Checkpoint;
 use borax_core::{
     consensus::{
         attestation_guard::{
@@ -89,6 +94,10 @@ pub enum TransitionError<S, B> {
 }
 
 pub enum Rejection {
+    WrongGenesis,
+    Invalid(InvalidVote),
+    Deferred(Dependency),
+    HistoryRead(StoreError),
     Guard(GuardError),
     Attestation(AttestationError),
     WrongIdentity,
@@ -157,8 +166,35 @@ impl<B: JournalStore> SigningJournal<Ready, B> {
         self.state.latest.as_ref()
     }
 
-    /// Requires validated chain parameters and the authoritative fixed electorate.
-    pub fn reserve(
+    /// Check the selected local proposal before writing any signing history.
+    /// The caller supplies the trusted clock, fork choice and justification view.
+    /// Unlike a journal write failure, a history read failure leaves us ready.
+    pub fn validate_and_reserve(
+        self,
+        proposal: Attestation,
+        chain: &Chain,
+        validators: &ValidatorSet,
+        current_slot: u64,
+        max_headers: usize,
+        justified: impl FnOnce(Checkpoint) -> Result<bool, StoreError>,
+    ) -> Result<Reservation<B>, TransitionError<Ready, B>> {
+        if chain.genesis_hash() != self.context.genesis_hash() {
+            return Err(TransitionError::Rejected(
+                Box::new(self),
+                Rejection::WrongGenesis,
+            ));
+        }
+        let reason =
+            match chain.validate_attestation(&proposal, current_slot, max_headers, justified) {
+                Ok(Validation::Valid) => return self.reserve(proposal, chain.params(), validators),
+                Ok(Validation::Invalid(reason)) => Rejection::Invalid(reason),
+                Ok(Validation::Deferred(dependency)) => Rejection::Deferred(dependency),
+                Err(error) => Rejection::HistoryRead(error),
+            };
+        Err(TransitionError::Rejected(Box::new(self), reason))
+    }
+
+    fn reserve(
         self,
         proposal: Attestation,
         params: &ChainParams,
@@ -403,6 +439,52 @@ mod tests {
             validators,
             Attestation::new(link, 65, [6; 32]),
         )
+    }
+
+    #[test]
+    fn contextual_failures_leave_the_journal_unwritten_and_reusable() {
+        use crate::{chain::ChainConfig, store::MemoryStore};
+        let genesis = Genesis::development();
+        let chain = Chain::open(
+            &genesis,
+            Box::new(MemoryStore::new()),
+            ChainConfig {
+                snapshot_interval: 32,
+                block_retention: None,
+            },
+        )
+        .unwrap();
+        let (mut journal, _, set, vote) = fixture(None);
+        let hash = chain.genesis_hash();
+        journal.context = AttestationSigningContext::new(hash, 1, set.root());
+        let Err(TransitionError::Rejected(
+            journal,
+            Rejection::Deferred(Dependency::Block(missing)),
+        )) = journal.validate_and_reserve(vote, &chain, &set, 65, 1, |_| unreachable!())
+        else {
+            panic!("missing head must defer")
+        };
+        assert_eq!(missing, vote.head_hash());
+        let bad = Attestation::new(vote.link(), 65, hash);
+        let Err(TransitionError::Rejected(
+            journal,
+            Rejection::Invalid(InvalidVote::WrongBoundary(_)),
+        )) = journal.validate_and_reserve(bad, &chain, &set, 65, 1, |_| unreachable!())
+        else {
+            panic!("invalid target must fail")
+        };
+        let link = CheckpointLink::new(Checkpoint::new(1, hash), Checkpoint::new(2, hash)).unwrap();
+        let valid = Attestation::new(link, 65, hash);
+        let Err(TransitionError::Rejected(journal, Rejection::HistoryRead(StoreError::Backend))) =
+            journal.validate_and_reserve(valid, &chain, &set, 65, 1, |_| Err(StoreError::Backend))
+        else {
+            panic!("proof lookup failed")
+        };
+        assert_eq!(journal.storage.writes, 0);
+        assert!(matches!(
+            journal.validate_and_reserve(valid, &chain, &set, 65, 1, |cp| Ok(cp == link.source())),
+            Ok(Reservation::Pending(_))
+        ));
     }
 
     #[test]

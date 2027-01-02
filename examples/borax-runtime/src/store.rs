@@ -125,11 +125,25 @@ mod tests {
             stake: 1,
         }])
         .unwrap_or_else(|_| panic!("valid electorate"));
-        let context = AttestationSigningContext::new([4; 32], 1, set.root());
-        let params = Genesis::development().params;
-        let link =
-            CheckpointLink::new(Checkpoint::new(1, [2; 32]), Checkpoint::new(2, [3; 32])).unwrap();
-        let vote = Attestation::new(link, 65, [6; 32]);
+        use borax_node::{
+            chain::{Chain, ChainConfig},
+            store::MemoryStore,
+        };
+        let genesis = Genesis::development();
+        let chain = Chain::open(
+            &genesis,
+            Box::new(MemoryStore::new()),
+            ChainConfig {
+                snapshot_interval: 32,
+                block_retention: None,
+            },
+        )
+        .unwrap();
+        let hash = chain.genesis_hash();
+        let context = AttestationSigningContext::new(hash, 1, set.root());
+        let params = genesis.params;
+        let link = CheckpointLink::new(Checkpoint::new(0, hash), Checkpoint::new(2, hash)).unwrap();
+        let vote = Attestation::new(link, 65, hash);
         let open = |path: &Path| {
             Recovered::open(
                 SledJournal::open(path).unwrap(),
@@ -158,7 +172,9 @@ mod tests {
             ) else {
                 panic!("provision failed")
             };
-            let Ok(Reservation::Pending(_pending)) = journal.reserve(vote, &params, &set) else {
+            let Ok(Reservation::Pending(_pending)) =
+                journal.validate_and_reserve(vote, &chain, &set, 65, 1, |_| unreachable!())
+            else {
                 panic!("reserve failed")
             };
             // Bypass Drop, including sled's normal close path.
@@ -184,10 +200,10 @@ mod tests {
         };
         let signed = ready.latest().unwrap();
         assert_eq!(signed.attestation(), vote);
-        assert!(signed.verify(&set, [4; 32], 1).is_ok());
-        let conflict = Attestation::new(link, 65, [9; 32]);
+        assert!(signed.verify(&set, hash, 1).is_ok());
+        let conflict = Attestation::new(link, 66, hash);
         assert!(matches!(
-            ready.reserve(conflict, &params, &set),
+            ready.validate_and_reserve(conflict, &chain, &set, 66, 1, |_| unreachable!()),
             Err(borax_node::signing_journal::TransitionError::Rejected(
                 _,
                 borax_node::signing_journal::Rejection::Guard(
