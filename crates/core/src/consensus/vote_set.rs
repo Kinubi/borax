@@ -16,8 +16,8 @@ use crate::{
 pub struct VoteSet {
     position: VotePosition,
     genesis_hash: Hash,
-    votes: BTreeMap<PublicKeyBytes, SignedVote>,
     validators: Arc<ValidatorSet>,
+    votes: BTreeMap<PublicKeyBytes, SignedVote>,
 }
 
 pub enum VoteError {
@@ -34,8 +34,8 @@ impl VoteSet {
         Self {
             position,
             genesis_hash,
-            votes: BTreeMap::new(),
             validators,
+            votes: BTreeMap::new(),
         }
     }
 

@@ -165,6 +165,39 @@ initialised or potentially rolled-back journals, disable signing until
 trusted recovery. A local file cannot itself detect restoration of an old
 backup. Prevent concurrent use of the same key on multiple devices.
 
+### M1: fixed-electorate signing prototype
+
+The [journal](../crates/node/src/signing_journal.rs) is not enabled in the
+running consensus engine. Provision only a genuinely new identity. On
+restart use `Recovered::open` with the trusted key, context, electorate and
+validated parameters. Missing history is not permission to provision again.
+
+`validate_and_reserve` checks the genesis and [historical boundaries](../crates/node/src/attestation_validation.rs)
+before advancing the guard. The caller supplies the clock, eligible head,
+source justification and lookup budget. Missing blocks, unavailable proofs,
+future slots and exhausted budgets defer the proposal without writing.
+History read errors leave the ready journal intact. An uncertain journal
+write returns only storage: recover before attempting another signature.
+`sign_and_commit` releases the result only after durable replacement.
+Recovery completes a reservation unchanged or restores a verified signed
+decision. A checksum detects corruption, not unauthorised edits or rollback.
+
+* [Desktop](../examples/borax-runtime/src/store.rs): dedicate a sled directory
+  to each validator, separate from chain data. Replace one key and flush.
+  The process-exit test skips normal shutdown after reservation and completion;
+  it does not simulate power loss.
+* [ESP32](../examples/borax-esp/src/store.rs): one validator per device.
+  Use native NVS blob replacement and commit in `borax_signing`; the pinned
+  Rust wrapper erases first. Reboot after an uncertain write. Never erase
+  signing history during chain recovery.
+
+Before activation, test actual power cuts on a disposable test identity
+during both writes, including NVS page reclamation. Compare recovered records
+against an external trace of acknowledged decisions. Require no regression,
+no conflicting signature and no release before durable completion. Test
+missing and corrupt history separately. Fork choice, proof retrieval and
+the active engine's signing path remain integration work.
+
 ## Required traces and safety review
 
 | Input | Expected result |
