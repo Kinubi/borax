@@ -67,6 +67,7 @@ pub mod engine;
 pub mod mempool;
 pub mod nodestats;
 pub mod runner;
+pub mod signing_journal;
 pub mod store;
 
 #[cfg(test)]

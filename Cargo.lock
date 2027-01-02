@@ -514,6 +514,7 @@ dependencies = [
  "log",
  "postcard",
  "rand",
+ "serde",
 ]
 
 [[package]]

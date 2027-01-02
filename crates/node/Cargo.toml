@@ -12,6 +12,7 @@ categories.workspace = true
 readme = "README.md"
 
 [dependencies]
+serde = { workspace = true }
 borax-core = { workspace = true }
 borax-network = { workspace = true }
 postcard = { workspace = true }

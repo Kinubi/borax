@@ -79,7 +79,8 @@ impl Attestation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Reconstructed locally for verification. Serialisation is for signing history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttestationSigningContext {
     genesis_hash: Hash,
     fork_version: u32,
