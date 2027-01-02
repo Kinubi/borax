@@ -205,6 +205,95 @@ pub enum ProvisionError {
     Storage(StoreError),
 }
 
+pub enum Recovered<B> {
+    Pending(SigningJournal<Reserved, B>),
+    Ready(SigningJournal<Ready, B>),
+}
+
+pub enum RecoveryError {
+    Storage(StoreError),
+    MissingHistory,
+    WrongIdentity,
+    WrongContext,
+    InvalidDecision(AttestationError),
+}
+
+impl<B: JournalStore> Recovered<B> {
+    /// Reopen existing history using trusted local inputs and validated parameters.
+    /// The backend must exclude rollback: a valid old record is not detectable here.
+    pub fn open(
+        storage: B,
+        validator: VerifyingKey,
+        context: AttestationSigningContext,
+        validators: &ValidatorSet,
+        params: &ChainParams,
+    ) -> Result<Self, (B, RecoveryError)> {
+        let record =
+            match SigningRecord::load_checked(&storage, validator, context, validators, params) {
+                Ok(record) => record,
+                Err(error) => return Err((storage, error)),
+            };
+        Ok(match record.decision {
+            Decision::Reserved(vote) => Self::Pending(SigningJournal {
+                storage,
+                validator,
+                context,
+                state: Reserved {
+                    guard: AttestationGuard::record(vote),
+                },
+            }),
+            Decision::Signed(signed) => Self::Ready(SigningJournal {
+                storage,
+                validator,
+                context,
+                state: Ready {
+                    latest: Some(signed),
+                },
+            }),
+        })
+    }
+}
+
+impl SigningRecord {
+    fn load_checked(
+        storage: &impl JournalStore,
+        validator: VerifyingKey,
+        context: AttestationSigningContext,
+        validators: &ValidatorSet,
+        params: &ChainParams,
+    ) -> Result<Self, RecoveryError> {
+        let bytes = storage
+            .load()
+            .map_err(RecoveryError::Storage)?
+            .ok_or(RecoveryError::MissingHistory)?;
+        let record = Self::decode(&bytes).map_err(RecoveryError::Storage)?;
+        if record.context != context || validators.root() != context.validator_set_root() {
+            return Err(RecoveryError::WrongContext);
+        }
+        if record.validator != validator {
+            return Err(RecoveryError::WrongIdentity);
+        }
+        let index = validators
+            .index_of(&verifying_key_to_bytes(&validator))
+            .ok_or(RecoveryError::WrongIdentity)?;
+        let vote = match &record.decision {
+            Decision::Reserved(vote) => *vote,
+            Decision::Signed(signed) => {
+                if signed.validator_index() != index {
+                    return Err(RecoveryError::WrongIdentity);
+                }
+                signed
+                    .verify(validators, context.genesis_hash(), context.fork_version())
+                    .map_err(RecoveryError::InvalidDecision)?;
+                signed.attestation()
+            }
+        };
+        vote.validate_params(params)
+            .map_err(RecoveryError::InvalidDecision)?;
+        Ok(record)
+    }
+}
+
 impl<B: JournalStore> SigningJournal<Reserved, B> {
     /// A failed signer can retry only this reservation. Never expose an
     /// uncommitted signature, even when the storage outcome is uncertain.
@@ -342,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn lost_acknowledgement_returns_only_storage() {
+    fn lost_acknowledgement_recovers_only_the_durable_transition() {
         for write in [1, 2] {
             let (journal, signer, set, vote) = fixture(Some(write));
             let result = journal.reserve(vote, &Genesis::development().params, &set);
@@ -365,11 +454,86 @@ mod tests {
                 (write, record.decision),
                 (1, Decision::Reserved(_)) | (2, Decision::Signed(_))
             ));
+            let Err((storage, ProvisionError::ExistingHistory)) =
+                SigningJournal::provision(storage, signer.verifying_key(), record.context)
+            else {
+                panic!("must not overwrite history")
+            };
+            let params = Genesis::development().params;
+            let ready = match Recovered::open(
+                storage,
+                signer.verifying_key(),
+                record.context,
+                &set,
+                &params,
+            ) {
+                Ok(Recovered::Pending(pending)) if write == 1 => pending
+                    .sign_and_commit(&signer, &set)
+                    .unwrap_or_else(|_| panic!("complete reserved vote")),
+                Ok(Recovered::Ready(ready)) if write == 2 => ready,
+                _ => panic!("wrong recovery state"),
+            };
+            assert_eq!(ready.latest().unwrap().attestation(), vote);
+            assert_eq!(ready.storage.writes, 2);
+            let conflict = Attestation::new(vote.link(), vote.slot(), [9; 32]);
             assert!(matches!(
-                SigningJournal::provision(storage, signer.verifying_key(), record.context),
-                Err((_, ProvisionError::ExistingHistory))
+                ready.reserve(conflict, &params, &set),
+                Err(TransitionError::Rejected(
+                    _,
+                    Rejection::Guard(GuardError::DoubleVote)
+                ))
             ));
         }
+    }
+
+    #[test]
+    fn recovery_requires_history_and_trusted_identity_and_context() {
+        let (journal, signer, set, vote) = fixture(None);
+        let params = Genesis::development().params;
+        let context = journal.context;
+        let key = signer.verifying_key();
+        assert!(matches!(
+            Recovered::open(MemoryJournal::default(), key, context, &set, &params),
+            Err((_, RecoveryError::MissingHistory))
+        ));
+        let Ok(Reservation::Pending(pending)) = journal.reserve(vote, &params, &set) else {
+            panic!()
+        };
+        let other = SoftwareIdentity::from_bytes(&[2; 32]).unwrap();
+        let Err((storage, RecoveryError::WrongIdentity)) = Recovered::open(
+            pending.storage,
+            other.verifying_key(),
+            context,
+            &set,
+            &params,
+        ) else {
+            panic!()
+        };
+        let fork = AttestationSigningContext::new(context.genesis_hash(), 2, set.root());
+        let Err((mut storage, RecoveryError::WrongContext)) =
+            Recovered::open(storage, key, fork, &set, &params)
+        else {
+            panic!()
+        };
+        let wrong_signature =
+            SignedAttestation::sign(vote, &signer, &set, context.genesis_hash(), 2)
+                .unwrap_or_else(|_| panic!("valid signature on another fork"));
+        storage.bytes = Some(
+            SigningRecord {
+                validator: key,
+                context,
+                decision: Decision::Signed(wrong_signature),
+            }
+            .encode()
+            .unwrap(),
+        );
+        assert!(matches!(
+            Recovered::open(storage, key, context, &set, &params),
+            Err((
+                _,
+                RecoveryError::InvalidDecision(AttestationError::InvalidSignature(_))
+            ))
+        ));
     }
 
     #[test]
