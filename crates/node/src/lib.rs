@@ -60,6 +60,7 @@
 
 extern crate alloc;
 
+pub mod attestation_validation;
 pub mod chain;
 pub mod config;
 mod discovery;
